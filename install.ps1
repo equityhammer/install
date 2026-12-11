@@ -2,7 +2,7 @@
 #
 # One command for a Windows client, pasted into PowerShell:
 #
-#   irm https://raw.githubusercontent.com/equityhammer/install/main/install.ps1 | iex
+#   irm https://install.10ofyou.ai/install.ps1 | iex
 #
 # What it does:
 #   1. Checks whether WSL is installed with at least one Linux distro.
@@ -20,7 +20,12 @@
 # then the script carries on where it safely can. See Invoke-Main at the end.
 $ErrorActionPreference = 'Continue'
 
-$EntryUrl = 'https://raw.githubusercontent.com/equityhammer/install/main/install.sh'
+# Our own site first (caching off, so a fix is live at once); GitHub's copy,
+# cached for up to 5 minutes, is the fallback.
+$EntryUrl = 'https://install.10ofyou.ai/install.sh'
+$EntryAlt = 'https://raw.githubusercontent.com/equityhammer/install/main/install.sh'
+# Stamped with the date and commit when the site is deployed.
+$Build = 'github'
 
 function Write-EH   { param($m) Write-Host "[10ofYou] $m" -ForegroundColor DarkYellow }
 function Write-Ok   { param($m) Write-Host "[10ofYou] $m" -ForegroundColor Green }
@@ -100,7 +105,7 @@ function Send-Feedback {
     $body = @{
         kind = $Kind; message = $Message; step = $Script:Step
         os = "Windows $([Environment]::OSVersion.Version)"; host = $env:COMPUTERNAME
-        version = '2026-12-11'; context = $Context
+        version = $Build; context = $Context
     } | ConvertTo-Json
     if (Send-Body $body) { return $true }
     Set-Content -Path (Join-Path $QueueDir ("{0}-{1}.json" -f (Get-Date -Format 'yyyyMMddHHmmss'), (Get-Random))) -Value $body
@@ -368,7 +373,7 @@ function Install-ChromeRemoteDesktop {
 }
 
 function Invoke-Main {
-    Write-EH "10ofYou.ai installer (Windows)"
+    Write-EH "10ofYou.ai installer (Windows), version $Build"
         Write-EH "Type 1 at any question to send feedback or a problem to the 10ofYou team."
     Initialize-WindowsExtras
 
@@ -480,7 +485,7 @@ function Invoke-Main {
 
     # Run install.sh in an interactive login shell so its prompts (which read from
     # /dev/tty) work. install.sh detects Linux and runs the WSL bootstrap.
-    & wsl.exe -e bash -lic "curl -fsSL '$EntryUrl' | bash"
+    & wsl.exe -e bash -lic "(curl -fsSL '$EntryUrl' || curl -fsSL '$EntryAlt') | bash"
 
     $code = $LASTEXITCODE
     if ($code -ne 0) {

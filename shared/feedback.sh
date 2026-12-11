@@ -25,7 +25,7 @@
 # curl, which every route into this script already needed.
 
 EH_FEEDBACK_URL="${EH_FEEDBACK_URL:-https://install.10ofyou.ai}"
-EH_INSTALL_VERSION="2026-12-11"
+EH_INSTALL_VERSION="${EH_BUILD:-github}"
 EH_STATE_DIR="$HOME/.10ofyou"
 EH_LOG="$EH_STATE_DIR/install.log"
 EH_QUEUE="$EH_STATE_DIR/feedback-queue"

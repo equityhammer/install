@@ -22,7 +22,7 @@
 # Never overwrites a file the person already has. Stores no secrets; GitHub
 # credentials are held by gh itself.
 
-EH_INSTALL_RAW="${EH_INSTALL_RAW:-https://raw.githubusercontent.com/equityhammer/install/main}"
+EH_INSTALL_RAW="${EH_INSTALL_RAW:-https://install.10ofyou.ai}"
 EH_TEMPLATES_ORG="${EH_TEMPLATES_ORG:-10ofyou}"
 EH_BASELINE_TEMPLATES="go adopt-template securityOfficer claudeDoctor"
 EH_RETENTION_DAYS=365
@@ -38,7 +38,7 @@ eh_fetch() {
   if [ -n "$EH_SHARED_DIR" ] && [ -f "$EH_SHARED_DIR/../$rel" ]; then
     cp "$EH_SHARED_DIR/../$rel" "$dest"
   else
-    curl -fsSL "$EH_INSTALL_RAW/$rel" -o "$dest"
+    if command -v eh_dl >/dev/null 2>&1; then eh_dl "$rel" "$dest"; else curl -fsSL "$EH_INSTALL_RAW/$rel" -o "$dest"; fi
   fi
 }
 

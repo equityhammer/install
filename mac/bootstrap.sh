@@ -21,7 +21,7 @@
 #  12. Headless test instructions (run after script exits)
 #
 # Usage on a fresh Mac Terminal:
-#   bash <(curl -fsSL https://raw.githubusercontent.com/equityhammer/install/main/mac/bootstrap.sh)
+#   bash <(curl -fsSL https://install.10ofyou.ai/mac/bootstrap.sh)
 #
 # Idempotent: re-running skips anything already in place.
 # Reads from /dev/tty so prompts work even when piped from curl.
@@ -420,6 +420,18 @@ verify_path() {
 
 # Shared steps live in shared/ beside this script (a local checkout) or are
 # fetched from the published repo. eh_load_shared <file> sources one of them.
+# Stamped with the date and commit when the site is deployed; "github" means
+# this copy came straight from the repository.
+EH_BUILD="github"
+# Our own site first (caching off, so fixes are live at once), GitHub second.
+EH_INSTALL_RAW="${EH_INSTALL_RAW:-https://install.10ofyou.ai}"
+EH_INSTALL_ALT="https://raw.githubusercontent.com/equityhammer/install/main"
+eh_dl() {  # eh_dl <path in the install repo> <dest>
+  # A missing page on a website can come back as HTML with a 200, so check it is not HTML.
+  if curl -fsSL "$EH_INSTALL_RAW/$1" -o "$2" && ! head -c 200 "$2" | grep -qi '<!doctype html\|<html'; then return 0; fi
+  curl -fsSL "$EH_INSTALL_ALT/$1" -o "$2"
+}
+
 eh_load_shared() {
   local name="$1" here="" f
   case "${BASH_SOURCE[0]:-}" in
@@ -432,7 +444,7 @@ eh_load_shared() {
     return 0
   fi
   f="$(mktemp "${TMPDIR:-/tmp}/eh-shared.XXXXXX")"
-  if curl -fsSL "https://raw.githubusercontent.com/equityhammer/install/main/shared/$name" -o "$f"; then
+  if eh_dl "shared/$name" "$f"; then
     # shellcheck disable=SC1090
     . "$f"; rm -f "$f"; return 0
   fi
@@ -441,6 +453,7 @@ eh_load_shared() {
 
 # Feedback and error reporting, needed from the first prompt on.
 if eh_load_shared feedback.sh; then
+  say "Installer version: $EH_BUILD"
   trap 'eh_on_error $? $LINENO "$BASH_COMMAND"' ERR
 else
   # Offline or GitHub unreachable: still never stop on an error.
@@ -1013,7 +1026,7 @@ say "${BOLD}Setting up the daily templates report.${NC} Each morning at 06:10 th
 say "machine reports which templates from its templates repo are installed, as"
 say "one issue on that repo, so the team can see what still needs setting up."
 TC_DST="$HOME/.local/bin/templates-check"
-if curl -fsSL "https://raw.githubusercontent.com/equityhammer/install/main/templates-check" -o "$TC_DST"; then
+if eh_dl templates-check "$TC_DST"; then
   chmod +x "$TC_DST"
   ok "templates-check installed at $TC_DST"
 else
