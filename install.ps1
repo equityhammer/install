@@ -112,7 +112,15 @@ function Invoke-FeedbackPrompt {
     Write-EH "Feedback for the 10ofYou team: a problem, a question, or something"
     Write-EH "confusing. I will include the step you are on and the last lines of"
     Write-EH "the install log, nothing else."
-    $msg = Read-Host "[10ofYou] Your message (Enter to cancel)"
+    Write-EH "Type or paste as many lines as you like. Press Enter on an empty"
+    Write-EH "line to finish (Enter straight away cancels)."
+    $lines = @()
+    while ($true) {
+        $l = Read-Host "[10ofYou] >"
+        if (-not $l) { break }
+        $lines += $l
+    }
+    $msg = $lines -join "`n"
     if (-not $msg) { Write-EH "Cancelled."; return }
     Write-Log "feedback: $msg"
     if (-not (Test-Path $TokenFile)) { Get-FeedbackToken | Out-Null }

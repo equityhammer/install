@@ -163,8 +163,16 @@ eh_feedback_prompt() {
   say "${BOLD}Feedback for the 10ofYou team.${NC} A problem, a question, or something"
   say "confusing. I will include the step you are on and the last lines of"
   say "the install log, nothing else."
-  local msg
-  msg="$(eh_read_line "Your message (Enter to cancel):")"
+  say "Type or paste as many lines as you like. Press Enter on an empty"
+  say "line to finish (Enter straight away cancels)."
+  local msg="" line
+  while :; do
+    printf '%s  > ' "${PFX:-[10ofYou]}" >&2
+    IFS= read -r line </dev/tty || break
+    [ -z "$line" ] && break
+    msg="${msg:+$msg
+}$line"
+  done
   if [ -z "$msg" ]; then say "Cancelled."; say ""; return 0; fi
   eh_log "feedback: $msg"
   eh_have_token || eh_get_token || true
