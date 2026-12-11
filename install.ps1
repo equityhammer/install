@@ -112,13 +112,24 @@ function Invoke-FeedbackPrompt {
     Write-EH "Feedback for the 10ofYou team: a problem, a question, or something"
     Write-EH "confusing. I will include the step you are on and the last lines of"
     Write-EH "the install log, nothing else."
-    Write-EH "Type or paste as many lines as you like. Press Enter on an empty"
-    Write-EH "line to finish (Enter straight away cancels)."
+    Write-EH "Type or paste as much as you like, blank lines included. When"
+    Write-EH "nothing new has come in for 5 seconds I will ask whether to send it."
+    Write-EH "Press Enter now, before typing anything, to cancel."
     $lines = @()
     while ($true) {
-        $l = Read-Host "[10ofYou] >"
-        if (-not $l) { break }
-        $lines += $l
+        $waited = 0
+        while (-not [Console]::KeyAvailable -and $waited -lt 50) { Start-Sleep -Milliseconds 100; $waited++ }
+        if ([Console]::KeyAvailable) {
+            $l = [Console]::ReadLine()
+            if ($lines.Count -eq 0 -and -not $l) { break }
+            $lines += $l
+            continue
+        }
+        if ($lines.Count -eq 0) { continue }
+        $a = Read-Host "[10ofYou] Send this ($($lines.Count) line(s))? y = send, n = keep typing"
+        if ($a -match '^(y|yes)$') { break }
+        elseif ($a -match '^(n|no)?$') { Write-EH "Keep going; I will ask again after 5 quiet seconds." }
+        else { $lines += $a }
     }
     $msg = $lines -join "`n"
     if (-not $msg) { Write-EH "Cancelled."; return }
