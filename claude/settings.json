@@ -23,5 +23,5 @@
     ]
   },
   "env": {},
-  "cleanupPeriodDays": 3650
+  "cleanupPeriodDays": 365
 }

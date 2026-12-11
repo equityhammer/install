@@ -31,9 +31,11 @@ Ready-made tools and project blueprints come from this machine's templates repos
 
 ## Conversations are kept
 
-`cleanupPeriodDays` in `~/.claude/settings.json` is set high on purpose. Left unset it means
-30 days, after which old conversations are deleted. Never lower or remove it, and never delete
-anything under `~/.claude/projects/`; that folder is the record of what was decided and why.
+`cleanupPeriodDays` in `~/.claude/settings.json` is set to a year on purpose. Left unset it
+means 30 days, after which old conversations are deleted. Never lower or remove it, and never
+delete anything under `~/.claude/projects/`; that folder is the record of what was decided and
+why, and the raw material for teaching agents how things are done here. It exists only on
+this machine, so it should be backed up.
 
 ## Output conventions
 

@@ -25,7 +25,7 @@
 EH_INSTALL_RAW="${EH_INSTALL_RAW:-https://raw.githubusercontent.com/equityhammer/install/main}"
 EH_TEMPLATES_ORG="${EH_TEMPLATES_ORG:-10ofyou}"
 EH_BASELINE_TEMPLATES="go adopt-template securityOfficer claudeDoctor"
-EH_RETENTION_DAYS=3650
+EH_RETENTION_DAYS=365
 
 # Where this file was loaded from, so a local checkout uses its own copies of
 # the vendored files instead of the published ones. Empty when fetched by URL.
@@ -103,89 +103,154 @@ eh_install_cli_tools() {
 
 # --------------------------------------------------------------------------
 # Claude Code setup
+#
+# Every item is explained and confirmed one at a time, so the person sees
+# what changes on their machine and why. Declining is fine; each "no" is
+# logged to ~/.claude/install-choices so Claude Doctor can offer it later.
 # --------------------------------------------------------------------------
-eh_merge_settings() {
-  local dst="$HOME/.claude/settings.json" new tmp
-  new="$(mktemp "${TMPDIR:-/tmp}/eh-settings.XXXXXX")"
-  if ! eh_fetch claude/settings.json "$new"; then
-    warn "Could not download the standard settings.json. Skipping it."
-    rm -f "$new"; return 0
+
+# eh_offer <key> <question>: ask, and log the answer. 0 = yes.
+eh_offer() {
+  local key="$1" q="$2" f="$HOME/.claude/install-choices"
+  if confirm "$q"; then
+    printf '%s yes %s\n' "$key" "$(date +%Y-%m-%d)" >> "$f"; return 0
   fi
-  if [ ! -s "$dst" ]; then
-    mv "$new" "$dst"
-    ok "Wrote ~/.claude/settings.json (status line, safe permissions, keep conversations $EH_RETENTION_DAYS days)."
-    return 0
-  fi
-  if ! command -v jq >/dev/null 2>&1 || ! jq empty "$dst" >/dev/null 2>&1; then
-    warn "~/.claude/settings.json exists but I cannot read it as JSON. Leaving it alone;"
-    warn "Claude Doctor can merge the standard settings in with you."
-    rm -f "$new"; return 0
-  fi
-  # Merge: keep everything the person has; add what is missing. Retention
-  # only ever goes UP (an unset value means 30 days, which deletes history).
-  tmp="$(mktemp "${TMPDIR:-/tmp}/eh-settings.XXXXXX")"
-  cp "$dst" "$dst.bak-$(date +%Y%m%d%H%M%S)"
-  jq --slurpfile n "$new" '
-      ($n[0]) as $s
-      | .cleanupPeriodDays = ([(.cleanupPeriodDays // 0), $s.cleanupPeriodDays] | max)
-      | .statusLine = (.statusLine // $s.statusLine)
-      | .permissions.allow = (((.permissions.allow // []) + $s.permissions.allow) | unique)
-      | .permissions.deny  = (((.permissions.deny  // []) + $s.permissions.deny)  | unique)
-    ' "$dst" > "$tmp" && mv "$tmp" "$dst"
-  rm -f "$new" "$tmp"
-  ok "Merged the standard settings into your existing ~/.claude/settings.json (backup kept beside it)."
+  printf '%s no %s\n' "$key" "$(date +%Y-%m-%d)" >> "$f"
+  warn "Skipped. Claude Doctor can set this up later if you change your mind."
+  return 1
 }
 
-eh_claude_setup() {
-  say ""
-  say "${BOLD}Now the standard Claude Code setup.${NC} Nothing here replaces a file"
-  say "you already have; where you have one, I add only what is missing."
-  say ""
-  eh_install_cli_tools
-  mkdir -p "$HOME/.claude/skills"
-  # Where the standard files came from, so Claude Doctor can fetch fresh
-  # copies later without the address being baked into the template.
-  printf '%s\n' "$EH_INSTALL_RAW" > "$HOME/.claude/install-source"
-
-  # 1. settings.json
-  eh_merge_settings
-
-  # 2. Starter global CLAUDE.md. Step 4 may have left an empty one.
-  if [ ! -s "$HOME/.claude/CLAUDE.md" ]; then
-    if eh_fetch claude/CLAUDE.md "$HOME/.claude/CLAUDE.md"; then
-      ok "Wrote a starter ~/.claude/CLAUDE.md (the house rules every session reads)."
-    else
-      warn "Could not download the starter CLAUDE.md."
-    fi
-  else
-    ok "~/.claude/CLAUDE.md already has content; leaving it as it is."
+# eh_settings_apply <jq filter>: apply one change to ~/.claude/settings.json,
+# creating it if needed and keeping one backup of the original.
+eh_settings_apply() {
+  local dst="$HOME/.claude/settings.json" tmp
+  [ -s "$dst" ] || printf '{}\n' > "$dst"
+  if ! jq empty "$dst" >/dev/null 2>&1; then
+    warn "~/.claude/settings.json is not valid JSON, so I will not touch it."
+    warn "Claude Doctor can help you repair it."
+    return 1
   fi
+  [ -f "$dst.bak-before-install" ] || cp "$dst" "$dst.bak-before-install"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/eh-settings.XXXXXX")"
+  if jq "$1" "$dst" > "$tmp"; then mv "$tmp" "$dst"; else rm -f "$tmp"; return 1; fi
+}
 
-  # 3. Status line
-  if [ ! -f "$HOME/.claude/statusline.sh" ]; then
+eh_setting_retention() {
+  local cur
+  cur="$(jq -r '.cleanupPeriodDays // empty' "$HOME/.claude/settings.json" 2>/dev/null || true)"
+  if [ -n "$cur" ] && [ "$cur" -ge "$EH_RETENTION_DAYS" ] 2>/dev/null; then
+    ok "Conversations are already kept for $cur days."
+    return 0
+  fi
+  say ""
+  say "${BOLD}1. Keep your conversations.${NC}"
+  if [ -n "$cur" ]; then
+    say "Claude Code is set to delete conversations after $cur days."
+  else
+    say "Out of the box, Claude Code ${BOLD}deletes your conversations after 30 days${NC}."
+  fi
+  say "Those conversations are valuable: they record what was decided and why,"
+  say "what was tried and did not work, and they are the raw material for"
+  say "teaching your agents how you like things done. We recommend keeping"
+  say "them for at least a year ($EH_RETENTION_DAYS days)."
+  say ""
+  say "They live in ~/.claude/projects/ on this machine only, so we also"
+  say "recommend backing that folder up; Claude Doctor can help you set that up."
+  eh_offer retention "Keep conversations for $EH_RETENTION_DAYS days instead, sir?" || return 0
+  eh_settings_apply ".cleanupPeriodDays = $EH_RETENTION_DAYS" \
+    && ok "Conversations are now kept for $EH_RETENTION_DAYS days."
+}
+
+eh_setting_permissions() {
+  say ""
+  say "${BOLD}2. Safety rules for what Claude may read.${NC}"
+  say "These block Claude from ever reading your SSH keys, .env files and"
+  say "credential files, even if it is asked to. They also let it read files"
+  say "in your home folder and run a few harmless read-only commands (git"
+  say "status, git log, ls, searching files) without asking you every time."
+  say "Anything you have set already is kept."
+  eh_offer permissions "Add these safety rules, sir?" || return 0
+  local std="$1"
+  # Creates the file if needed, checks it is valid JSON, keeps the backup.
+  eh_settings_apply '.' || return 0
+  local dst="$HOME/.claude/settings.json" tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/eh-settings.XXXXXX")"
+  if jq --slurpfile n "$std" '
+        ($n[0]) as $s
+      | .permissions.allow = (((.permissions.allow // []) + $s.permissions.allow) | unique)
+      | .permissions.deny  = (((.permissions.deny  // []) + $s.permissions.deny)  | unique)
+    ' "$dst" > "$tmp"; then
+    mv "$tmp" "$dst"; ok "Safety rules added."
+  else
+    rm -f "$tmp"; warn "Could not add the safety rules."
+  fi
+}
+
+eh_status_line() {
+  say ""
+  say "${BOLD}3. A status line.${NC}"
+  say "A two-line bar at the bottom of Claude Code showing the folder you are"
+  say "in, the git branch, the model, how full Claude's memory of this"
+  say "conversation is, and what the session has cost so far. Handy for"
+  say "noticing when a conversation is getting too long."
+  local has_script="no" has_setting="no"
+  [ -f "$HOME/.claude/statusline.sh" ] && has_script="yes"
+  [ -n "$(jq -r '.statusLine // empty' "$HOME/.claude/settings.json" 2>/dev/null || true)" ] && has_setting="yes"
+  if [ "$has_setting" = "yes" ]; then
+    ok "You already have a status line set up; leaving it."
+    return 0
+  fi
+  eh_offer statusline "Install the status line, sir?" || return 0
+  if [ "$has_script" = "no" ]; then
     if eh_fetch claude/statusline.sh "$HOME/.claude/statusline.sh"; then
       chmod +x "$HOME/.claude/statusline.sh"
-      ok "Installed the status line (~/.claude/statusline.sh)."
     else
-      warn "Could not download the status line script."
+      warn "Could not download the status line script."; return 0
     fi
-  else
-    ok "A status line script is already in place; leaving it."
   fi
+  eh_settings_apply '.statusLine = {"type": "command", "command": "~/.claude/statusline.sh"}' \
+    && ok "Status line installed. It appears the next time you start Claude Code."
+}
 
-  # 4. tmux config. go appends its own binding to it later.
-  if [ ! -f "$HOME/.tmux.conf" ]; then
-    if eh_fetch claude/tmux.conf "$HOME/.tmux.conf"; then
-      ok "Installed ~/.tmux.conf (mouse, scrollback, copy and paste)."
-    else
-      warn "Could not download tmux.conf."
-    fi
-  else
-    ok "~/.tmux.conf already exists; leaving it."
+eh_house_rules() {
+  say ""
+  say "${BOLD}4. House rules for Claude.${NC}"
+  if [ -s "$HOME/.claude/CLAUDE.md" ]; then
+    ok "You already have house rules in ~/.claude/CLAUDE.md; leaving them."
+    return 0
   fi
-  # The standard tmux.conf ends by loading the tmux plugin manager (TPM),
-  # which brings tmux sessions back after a reboot. Without it tmux prints
-  # an error at start-up, so fetch it whenever the config asks for it.
+  say "~/.claude/CLAUDE.md is read at the start of every Claude Code session on"
+  say "this machine. Ours is a short starter: keep all work under"
+  say "~/agentProjects, make every project a git repository and keep secrets"
+  say "out of it, how templates work, and why conversations are kept. There is"
+  say "a section at the end for your own rules."
+  eh_offer claude-md "Install the starter house rules, sir?" || return 0
+  if eh_fetch claude/CLAUDE.md "$HOME/.claude/CLAUDE.md"; then
+    ok "Starter house rules written to ~/.claude/CLAUDE.md."
+  else
+    warn "Could not download the starter house rules."
+  fi
+}
+
+eh_tmux_conf() {
+  say ""
+  say "${BOLD}5. tmux settings.${NC}"
+  if [ -f "$HOME/.tmux.conf" ]; then
+    ok "You already have ~/.tmux.conf; leaving it."
+  else
+    say "tmux keeps Claude sessions running when you close the window or your"
+    say "phone disconnects. Our settings turn on the mouse, longer scrollback,"
+    say "copy and paste that works with your computer's clipboard, a cheat"
+    say "sheet in the status bar, and sessions that come back after a reboot."
+    eh_offer tmux "Install the tmux settings, sir?" || return 0
+    if eh_fetch claude/tmux.conf "$HOME/.tmux.conf"; then
+      ok "Installed ~/.tmux.conf."
+    else
+      warn "Could not download tmux.conf."; return 0
+    fi
+  fi
+  # The standard tmux.conf ends by loading the tmux plugin manager (TPM).
+  # Without it tmux prints an error at start-up.
   if grep -q 'tmux/plugins/tpm/tpm' "$HOME/.tmux.conf" 2>/dev/null \
      && [ ! -d "$HOME/.tmux/plugins/tpm" ]; then
     if git clone -q https://github.com/tmux-plugins/tpm "$HOME/.tmux/plugins/tpm"; then
@@ -195,25 +260,63 @@ eh_claude_setup() {
       warn "Could not download the tmux plugin manager; tmux will warn at start-up."
     fi
   fi
+}
 
-  # 5. Skills
-  local s
+eh_skills() {
+  say ""
+  say "${BOLD}6. Two shortcuts for Claude (skills).${NC}"
+  say "  /newProject <name>   makes a new project folder under ~/agentProjects,"
+  say "                       set up as a git repository, with its aliases"
+  say "  /refreshAliases      rebuilds the cc- shortcuts after you add folders"
+  local s need=""
   for s in newProject refreshAliases; do
-    if [ -f "$HOME/.claude/skills/$s/SKILL.md" ]; then
-      ok "Skill $s already installed."
-      continue
-    fi
+    [ -f "$HOME/.claude/skills/$s/SKILL.md" ] || need="$need $s"
+  done
+  if [ -z "$need" ]; then ok "Both are already installed."; return 0; fi
+  eh_offer skills "Install these skills, sir?" || return 0
+  for s in $need; do
     mkdir -p "$HOME/.claude/skills/$s"
     if eh_fetch "claude/skills/$s/SKILL.md" "$HOME/.claude/skills/$s/SKILL.md"; then
-      ok "Installed the $s skill."
+      ok "Installed /$s."
     else
       rmdir "$HOME/.claude/skills/$s" 2>/dev/null || true
       warn "Could not download the $s skill."
     fi
   done
+}
+
+eh_claude_setup() {
   say ""
-  say "Claude Doctor will walk you through what each of these does the first"
-  say "time you open it, and can tailor the status line with you."
+  say "${BOLD}Now a few recommended settings for Claude Code.${NC} I will explain"
+  say "each one and ask before changing anything. Nothing you already have is"
+  say "replaced, and the first change keeps a backup of your settings file."
+  say ""
+  eh_install_cli_tools
+  mkdir -p "$HOME/.claude/skills"
+  # Where the standard files came from, so Claude Doctor can fetch fresh
+  # copies later without the address being baked into the template.
+  printf '%s\n' "$EH_INSTALL_RAW" > "$HOME/.claude/install-source"
+
+  if ! command -v jq >/dev/null 2>&1; then
+    warn "jq is missing, so I cannot safely edit settings.json. Skipping items 1 to 3."
+  else
+    local std
+    std="$(mktemp "${TMPDIR:-/tmp}/eh-std.XXXXXX")"
+    if eh_fetch claude/settings.json "$std"; then
+      eh_setting_retention
+      eh_setting_permissions "$std"
+      eh_status_line
+    else
+      warn "Could not download the standard settings. Skipping items 1 to 3."
+    fi
+    rm -f "$std"
+  fi
+  eh_house_rules
+  eh_tmux_conf
+  eh_skills
+  say ""
+  say "Claude Doctor goes through all of this again with you the first time"
+  say "you open it, and can change any of it."
 }
 
 # --------------------------------------------------------------------------
@@ -252,7 +355,7 @@ eh_templates_setup() {
   say "${BOLD}Your templates.${NC} We keep a private GitHub repository for you with"
   say "ready-made tools and project blueprints, called templates. This step"
   say "signs this machine in to GitHub, downloads a clean copy of that"
-  say "repository, and installs four templates every machine gets:"
+  say "repository, and offers the four templates we recommend for every machine:"
   say "  go               jump to any project in one command"
   say "  adopt-template   copies a template into your workspace and notes"
   say "                   where it came from"
@@ -338,6 +441,30 @@ eh_templates_setup() {
   for t in $EH_BASELINE_TEMPLATES; do
     if [ ! -d "$clone/$t" ]; then
       warn "$t is not in your templates repo yet. Ask us to add it."
+      continue
+    fi
+    say ""
+    case "$t" in
+      go)
+        say "${BOLD}go${NC}: type 'go' to jump to any project or tmux window by name,"
+        say "instead of remembering folders. Also bound to prefix then g in tmux." ;;
+      adopt-template)
+        say "${BOLD}adopt-template${NC}: copies a template from the clean copy into your"
+        say "workspace and notes where it came from, so improvements can be sent"
+        say "back. Needed for the next two." ;;
+      securityOfficer)
+        say "${BOLD}securityOfficer${NC}: a Claude project that works through security"
+        say "advisories for the tools on this machine, one at a time, and asks"
+        say "before changing anything." ;;
+      claudeDoctor)
+        say "${BOLD}claudeDoctor${NC}: Claude Doctor, a Claude project for Claude Code"
+        say "itself. Open it when something misbehaves; the first time, it gives"
+        say "you a short tour of everything this script set up." ;;
+    esac
+    if ! eh_offer "template-$t" "Install $t, sir?"; then
+      if ! grep -q "^$t " "$HOME/.claude/templates-adopted" 2>/dev/null; then
+        printf '%s skipped %s declined during install\n' "$t" "$(date +%Y-%m-%d)" >> "$HOME/.claude/templates-adopted"
+      fi
       continue
     fi
     case "$t" in

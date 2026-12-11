@@ -41,9 +41,14 @@ doors.
   pushes nothing.
 - **`shared/claude-setup.sh`** - the two steps that are identical on both platforms, loaded
   by both bootstraps right after Claude Code is installed:
+  Every item is explained in plain words and confirmed one at a time before it is installed,
+  and each answer is logged to `~/.claude/install-choices` so Claude Doctor can offer a
+  declined item again later. A declined template is recorded as `skipped` in
+  `~/.claude/templates-adopted`.
   - *Standard Claude Code setup:* installs `gh`, `jq` and `ripgrep`; merges
     `claude/settings.json` into `~/.claude/settings.json` (adds what is missing, keeps
-    everything else, backs the old file up, and only ever raises `cleanupPeriodDays`);
+    everything else, backs the old file up, and only ever raises `cleanupPeriodDays`, to a
+    year by default);
     writes the starter `claude/CLAUDE.md` if the global one is empty; installs the status
     line, `~/.tmux.conf` (plus the tmux plugin manager it loads) and the `newProject` and
     `refreshAliases` skills, all from `claude/` in this repo. Never overwrites an existing
