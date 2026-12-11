@@ -20,14 +20,14 @@ $ErrorActionPreference = 'Stop'
 
 $EntryUrl = 'https://raw.githubusercontent.com/equityhammer/install/main/install.sh'
 
-function Write-EH   { param($m) Write-Host "[EH] $m" -ForegroundColor DarkYellow }
-function Write-Ok   { param($m) Write-Host "[EH] $m" -ForegroundColor Green }
-function Write-Warn { param($m) Write-Host "[EH] $m" -ForegroundColor Yellow }
-function Write-Err  { param($m) Write-Host "[EH] $m" -ForegroundColor Red }
+function Write-EH   { param($m) Write-Host "[10ofYou] $m" -ForegroundColor DarkYellow }
+function Write-Ok   { param($m) Write-Host "[10ofYou] $m" -ForegroundColor Green }
+function Write-Warn { param($m) Write-Host "[10ofYou] $m" -ForegroundColor Yellow }
+function Write-Err  { param($m) Write-Host "[10ofYou] $m" -ForegroundColor Red }
 
 function Invoke-WslInstall {
     param($Prompt)
-    $ans = Read-Host "[EH] $Prompt (Y/n)"
+    $ans = Read-Host "[10ofYou] $Prompt (Y/n)"
     if ($ans -eq '' -or $ans -match '^[Yy]') {
         Write-EH "Launching 'wsl --install' in an elevated window..."
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList '-NoExit','-Command','wsl --install'
@@ -66,7 +66,7 @@ function Initialize-WindowsExtras {
         return
     }
 
-    $ans = Read-Host "[EH] Install the missing tool(s) now via winget? (Y/n)"
+    $ans = Read-Host "[10ofYou] Install the missing tool(s) now via winget? (Y/n)"
     if (-not ($ans -eq '' -or $ans -match '^[Yy]')) {
         Write-EH "Skipping. You can install them later."
         return
@@ -102,13 +102,59 @@ if (-not $wsl) {
 # in the DEFAULT distro and check the exit code. No text parsing, nothing to
 # truncate. The handoff below also uses the default distro (no -d), so a bad
 # name can never break it.
-& wsl.exe -e true 2>$null | Out-Null
-$hasDistro = ($LASTEXITCODE -eq 0)
+function Test-DefaultDistro {
+    & wsl.exe -e true 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Names of the installed distros. WSL_UTF8=1 makes newer wsl.exe emit UTF-8;
+# stripping NULs covers older builds that still emit UTF-16LE. Only used to
+# tell "nothing installed" apart from "installed but not usable yet", never
+# to pick the handoff target.
+function Get-WslDistros {
+    $env:WSL_UTF8 = '1'
+    $raw = & wsl.exe -l -q 2>$null
+    Remove-Item Env:WSL_UTF8 -ErrorAction SilentlyContinue
+    if (-not $raw) { return @() }
+    return @($raw | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ -ne '' })
+}
+
+$hasDistro = Test-DefaultDistro
 
 if (-not $hasDistro) {
-    Write-Warn "WSL is present but no Linux distro is installed (or none is set as default)."
-    Invoke-WslInstall "Install the default Ubuntu distro now? Requires a reboot."
-    return
+    $distros = Get-WslDistros
+    if ($distros.Count -eq 0) {
+        Write-Warn "WSL is present but no Linux distro is installed."
+        Invoke-WslInstall "Install the default Ubuntu distro now? Requires a reboot."
+        return
+    }
+
+    # A distro exists, so 'wsl --install' would fail with ERROR_ALREADY_EXISTS.
+    # Usual causes: no default set, or first-run user setup never finished.
+    Write-Warn "WSL has a Linux distro installed ($($distros -join ', ')), but it did not start."
+    $target = if ($distros -contains 'Ubuntu') { 'Ubuntu' } else { $distros[0] }
+
+    Write-EH "Making $target the default distro..."
+    & wsl.exe --set-default $target 2>$null | Out-Null
+    $hasDistro = Test-DefaultDistro
+
+    if (-not $hasDistro) {
+        Write-EH ""
+        Write-EH "$target is installed but not set up yet. Usually its first-time"
+        Write-EH "username and password were never chosen, or a reboot is pending."
+        Write-EH ""
+        Write-EH "Opening $target now. If it asks for a username and password, pick"
+        Write-EH "them, then type 'exit'. If it shows an error instead, reboot and try"
+        Write-EH "again, or send that error to Jarvis."
+        Write-EH ""
+        & wsl.exe -d $target
+        $hasDistro = Test-DefaultDistro
+        if (-not $hasDistro) {
+            Write-Err "$target still does not start. Reboot, then paste the same line again."
+            Write-EH "To see the error yourself:  wsl -d $target"
+            return
+        }
+    }
 }
 
 # --- We have a working default distro. Hand off to install.sh inside it. ---
