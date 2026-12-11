@@ -163,33 +163,25 @@ eh_feedback_prompt() {
   say "${BOLD}Feedback for the 10ofYou team.${NC} A problem, a question, or something"
   say "confusing. I will include the step you are on and the last lines of"
   say "the install log, nothing else."
-  say "Type or paste as much as you like, blank lines included. When"
-  say "nothing new has come in for 5 seconds I will ask whether to send it."
-  say "Press Enter now, before typing anything, to cancel."
-  local msg="" line n=0 ans rc t0
-  while :; do
-    t0=$SECONDS
-    IFS= read -r -t 5 line </dev/tty; rc=$?
-    if [ $rc -eq 0 ]; then
-      if [ $n -eq 0 ] && [ -z "$line" ]; then break; fi
-      if [ $n -eq 0 ]; then msg="$line"; else msg="$msg
-$line"; fi
-      n=$((n + 1))
+  say "Type or paste as much as you like. ${BOLD}Press Enter 3 times in a row to send.${NC}"
+  say "(Press Enter 3 times before typing anything to cancel.)"
+  local msg="" line blanks=0
+  while IFS= read -r line </dev/tty; do
+    if [ -z "$line" ]; then
+      blanks=$((blanks + 1))
+      [ $blanks -ge 3 ] && break
       continue
     fi
-    # A timeout is >128 on new bash but 1 on the bash 3.2 Macs ship, the
-    # same as end of input (Ctrl+D). Tell them apart by time waited.
-    [ $rc -gt 128 ] || [ $((SECONDS - t0)) -ge 4 ] || break
-    [ $n -eq 0 ] && continue
-    printf '%s  %s? Send this (%s line(s))? y = send, n = keep typing:%s ' \
-      "${PFX:-[10ofYou]}" "${YELLOW:-}" "$n" "${NC:-}" >&2
-    IFS= read -r ans </dev/tty || ans="y"
-    case "$ans" in
-      [Yy]|[Yy][Ee][Ss]) break ;;
-      [Nn]|[Nn][Oo]|"") say "Keep going; I will ask again after 5 quiet seconds." ;;
-      *) msg="$msg
-$ans"; n=$((n + 1)) ;;   # they were still typing: keep the line
-    esac
+    # Keep up to two blank lines that came before this text (pasted paragraphs).
+    if [ -n "$msg" ]; then
+      while [ $blanks -gt 0 ]; do msg="$msg
+"; blanks=$((blanks - 1)); done
+      msg="$msg
+$line"
+    else
+      msg="$line"
+    fi
+    blanks=0
   done
   if [ -z "$msg" ]; then say "Cancelled."; say ""; return 0; fi
   eh_log "feedback: $msg"
