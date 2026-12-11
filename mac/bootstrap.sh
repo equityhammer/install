@@ -7,8 +7,8 @@
 #   3. Manual prompt: sign in to (or create) the agent's Google account,
 #      then set up Chrome Remote Desktop so the box can be supported remotely
 #   4. git user.name / user.email (asks if missing)
-#   5. ~/agentProjects/ folder with claudeDoctor and openClawDoctor subfolders
-#   6. thedoc + doctors (informational; install via thedoc's own bootstrap)
+#   5. ~/agentProjects/ folder and ~/.claude/
+#   6. Claude Doctor (informational; arrives as a template in step 9c)
 #   7. tmux + project aliases (cc-/cn-/dcc-/dcn- direct, tcc-/tcn-/tdcc-/tdcn- in tmux)
 #   8. Tailscale (required for agent building, asks for confirmation)
 #   9. Claude Code (required for agent building, asks; verifies PATH)
@@ -29,7 +29,6 @@
 set -euo pipefail
 
 # === config (edit if URLs change) ===
-THEDOC_REPO_URL="https://github.com/equityhammer/thedoc.git"
 AGENT_PROJECTS_DIR="$HOME/agentProjects"
 # Older installs used ~/claudeProjects. Never move it; link agentProjects to it instead.
 LEGACY_PROJECTS_DIR="$HOME/claudeProjects"
@@ -605,8 +604,6 @@ say ""
 say "I'm about to create a folder structure on this Mac:"
 say ""
 say "  ~/agentProjects/                   (your top-level agent workspace)"
-say "  ~/agentProjects/claudeDoctor/      (Claude Code troubleshooting tools)"
-say "  ~/agentProjects/openClawDoctor/    (OpenClaw troubleshooting tools)"
 say "  ~/.claude/CLAUDE.md                (global instructions Claude Code"
 say "                                      reads at every session start)"
 say ""
@@ -622,41 +619,30 @@ say ""
 say "Creating now..."
 say ""
 
-mkdir -p "$AGENT_PROJECTS_DIR/claudeDoctor" "$AGENT_PROJECTS_DIR/openClawDoctor"
+mkdir -p "$AGENT_PROJECTS_DIR"
 mkdir -p "$HOME/.claude"
 [[ -f "$HOME/.claude/CLAUDE.md" ]] || : > "$HOME/.claude/CLAUDE.md"
 ok "Created $AGENT_PROJECTS_DIR/"
-ok "Created $AGENT_PROJECTS_DIR/claudeDoctor/"
-ok "Created $AGENT_PROJECTS_DIR/openClawDoctor/"
-ok "Created ~/.claude/CLAUDE.md (empty for now; we will fill it in later)"
+ok "Created ~/.claude/CLAUDE.md (empty for now; the house rules go in after Claude Code is installed)"
 say ""
 say "${BOLD}If you want to recreate this layout yourself later:${NC}"
-say "  mkdir -p ~/agentProjects/{claudeDoctor,openClawDoctor}"
+say "  mkdir -p ~/agentProjects"
 say "  mkdir -p ~/.claude && touch ~/.claude/CLAUDE.md"
 
-press_enter "Press enter to continue, sir; next is a quick note about thedoc and the doctor agents"
+press_enter "Press enter to continue, sir; next, a word about Claude Doctor"
 
-# === 6. thedoc + doctors (handled separately) ===
-hd "Step 6: thedoc and the doctor agents"
+# === 6. Claude Doctor (arrives with your templates) ===
+hd "Step 6: Claude Doctor"
 say ""
-say "${BOLD}What thedoc is:${NC} a framework that creates and maintains"
-say "'doctor' agents, specialized Claude Code instances that diagnose and"
-say "configure their respective tools. There is a Claude Code Doctor (for"
-say "diagnosing Claude Code itself) and an OpenClaw Doctor (for OpenClaw)."
-say "When something is misbehaving, you go talk to the appropriate doctor."
+say "${BOLD}What Claude Doctor is:${NC} a Claude Code project whose only job"
+say "is Claude Code itself: settings, the status line, skills, tmux, and"
+say "anything misbehaving. When something is off, you open Claude there and"
+say "describe it."
 say ""
-say "${BOLD}Why we are not installing it right now:${NC} thedoc has its own"
-say "bootstrap script that handles the clone and the doctor setup. Running"
-say "that here would just duplicate work, and at the time of writing thedoc"
-say "setup has a known bug (unbound dirs[@] when no project folders exist)."
-say ""
-say "${BOLD}When you are ready,${NC} run thedoc's bootstrap directly:"
-say ""
-say "  bash <(curl -fsSL https://raw.githubusercontent.com/equityhammer/thedoc/main/bootstrap.sh)"
-say ""
-say "It will clone thedoc, install it, and walk you through creating the"
-say "doctor instances inside the claudeDoctor and openClawDoctor folders"
-say "we made in step 5."
+say "${BOLD}Nothing to do here yet.${NC} The doctor is one of the templates every"
+say "machine gets, so it is installed in step 9c, once GitHub is"
+say "connected, at ~/agentProjects/claudeDoctor. The first time you open it,"
+say "it gives you a short tour of everything this script set up."
 
 press_enter "Press enter to continue, sir; next we'll install tmux and the project aliases"
 
@@ -702,8 +688,7 @@ fi
 
 say ""
 say "${BOLD}Installing the alias generator at ~/.local/bin/${NC} (this is"
-say "our own version that creates both direct and tmux aliases; thedoc"
-say "ships a similar one but only generates the tmux flavor)."
+say "our own version that creates both direct and tmux aliases)."
 say ""
 
 ALIAS_GEN_DST="$HOME/.local/bin/generate-cc-aliases"
@@ -1479,9 +1464,7 @@ say ""
 # === Done ===
 hd "Done"
 say "Layout ready under: $AGENT_PROJECTS_DIR"
-say "  - claudeDoctor/         (Claude Code Doctor instance)"
-say "  - openClawDoctor/       (OpenClaw Doctor instance)"
-[[ -d "$AGENT_PROJECTS_DIR/thedoc" ]] && say "  - thedoc/               (cloned framework)"
+[[ -d "$AGENT_PROJECTS_DIR/claudeDoctor" ]] && say "  - claudeDoctor/         (Claude Doctor, for Claude Code itself)"
 say ""
 say "Project aliases generated (per folder under agentProjects):"
 say "  cc-<project>    continue last Claude Code session in that project"
@@ -1496,7 +1479,7 @@ if [[ -f "$HOME/.claude/templates-slug" ]]; then
   say "to see what else is available. Never edit the clean copy."
   say ""
 fi
-say "${BOLD}Next:${NC} open Claude Doctor (cd ~/agentProjects/claudeDoctor && claude)."
+[[ -d "$AGENT_PROJECTS_DIR/claudeDoctor" ]] && say "${BOLD}Next:${NC} open Claude Doctor (cd ~/agentProjects/claudeDoctor && claude)."
 say "On its first run it walks you through the status line, your templates and"
 say "the house rules in ~/.claude/CLAUDE.md."
 say ""

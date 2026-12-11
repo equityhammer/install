@@ -46,17 +46,19 @@ doors.
     everything else, backs the old file up, and only ever raises `cleanupPeriodDays`);
     writes the starter `claude/CLAUDE.md` if the global one is empty; installs the status
     line, `~/.tmux.conf` (plus the tmux plugin manager it loads) and the `newProject` and
-    `refreshAliases` skills from `thedoc/common`. Never overwrites an existing file.
+    `refreshAliases` skills, all from `claude/` in this repo. Never overwrites an existing
+    file.
   - *GitHub and templates:* signs in with `gh`, asks for the client name and checks that
     `10ofyou/<name>-templates` is readable (pointing at the invitation link if not), saves
     it to `~/.claude/templates-slug`, clones the clean copy to
     `~/agentProjects/_templates/<name>-templates`, then installs the baseline every machine
-    gets: `go` and `adopt-template` (linked from the clean copy) and `securityOfficer`
-    (copied into the workspace with `adopt-template`). Refuses to clone if `~/agentProjects`
+    gets: `go` and `adopt-template` (linked from the clean copy), then `securityOfficer`
+    and `claudeDoctor` (copied into the workspace with `adopt-template`). Refuses to clone if `~/agentProjects`
     and an older `~/claudeProjects` are two separate real folders.
 
   Teaching what these are for (the status line, how templates work, sending improvements
-  back) is Claude Doctor's job on its first run, not the script's.
+  back) is Claude Doctor's job on its first run, not the script's. Claude Doctor is the
+  `claudeDoctor` template; this repo no longer uses `thedoc`.
 
 ## Layout
 
@@ -65,8 +67,10 @@ doors.
 - `mac/` - the macOS bootstrap and its notes.
 - `wsl/` - the WSL/Ubuntu bootstrap and its notes.
 - `shared/` - steps both bootstraps load (see above). A local checkout uses its own copy.
-- `claude/` - the standard `settings.json` and starter global `CLAUDE.md`. Generic and public
-  by design: no client names, hosts or IDs ever go in here.
+- `claude/` - what goes into `~/.claude/` and `~/.tmux.conf`: the standard `settings.json`,
+  the starter global `CLAUDE.md`, `statusline.sh`, `tmux.conf` and the two skills. This is
+  the master copy of these files. Generic and public by design: no client names, hosts or
+  IDs ever go in here.
 
 You can still run a platform bootstrap directly if you already know which you want; see the
 per-folder README. The two commands above are the recommended path.

@@ -12,7 +12,8 @@
 #   eh_templates_setup  GitHub sign-in, the machine's client name
 #                       (~/.claude/templates-slug), the clean copy of its
 #                       templates repo, and the baseline templates every machine
-#                       gets: go, adopt-template and securityOfficer.
+#                       gets: go, adopt-template, securityOfficer and
+#                       claudeDoctor.
 #
 # Relies on the caller's helpers: say ok warn err hd confirm ask press_enter
 # sub_begin sub_end. Must run on bash 3.2 with BSD userland (stock macOS): no
@@ -22,9 +23,8 @@
 # credentials are held by gh itself.
 
 EH_INSTALL_RAW="${EH_INSTALL_RAW:-https://raw.githubusercontent.com/equityhammer/install/main}"
-EH_THEDOC_RAW="${EH_THEDOC_RAW:-https://raw.githubusercontent.com/equityhammer/thedoc/main}"
 EH_TEMPLATES_ORG="${EH_TEMPLATES_ORG:-10ofyou}"
-EH_BASELINE_TEMPLATES="go adopt-template securityOfficer"
+EH_BASELINE_TEMPLATES="go adopt-template securityOfficer claudeDoctor"
 EH_RETENTION_DAYS=3650
 
 # Where this file was loaded from, so a local checkout uses its own copies of
@@ -143,6 +143,9 @@ eh_claude_setup() {
   say ""
   eh_install_cli_tools
   mkdir -p "$HOME/.claude/skills"
+  # Where the standard files came from, so Claude Doctor can fetch fresh
+  # copies later without the address being baked into the template.
+  printf '%s\n' "$EH_INSTALL_RAW" > "$HOME/.claude/install-source"
 
   # 1. settings.json
   eh_merge_settings
@@ -160,7 +163,7 @@ eh_claude_setup() {
 
   # 3. Status line
   if [ ! -f "$HOME/.claude/statusline.sh" ]; then
-    if curl -fsSL "$EH_THEDOC_RAW/common/templates/statusline.sh" -o "$HOME/.claude/statusline.sh"; then
+    if eh_fetch claude/statusline.sh "$HOME/.claude/statusline.sh"; then
       chmod +x "$HOME/.claude/statusline.sh"
       ok "Installed the status line (~/.claude/statusline.sh)."
     else
@@ -172,7 +175,7 @@ eh_claude_setup() {
 
   # 4. tmux config. go appends its own binding to it later.
   if [ ! -f "$HOME/.tmux.conf" ]; then
-    if curl -fsSL "$EH_THEDOC_RAW/common/templates/tmux.conf" -o "$HOME/.tmux.conf"; then
+    if eh_fetch claude/tmux.conf "$HOME/.tmux.conf"; then
       ok "Installed ~/.tmux.conf (mouse, scrollback, copy and paste)."
     else
       warn "Could not download tmux.conf."
@@ -201,7 +204,7 @@ eh_claude_setup() {
       continue
     fi
     mkdir -p "$HOME/.claude/skills/$s"
-    if curl -fsSL "$EH_THEDOC_RAW/common/skills/$s/SKILL.md" -o "$HOME/.claude/skills/$s/SKILL.md"; then
+    if eh_fetch "claude/skills/$s/SKILL.md" "$HOME/.claude/skills/$s/SKILL.md"; then
       ok "Installed the $s skill."
     else
       rmdir "$HOME/.claude/skills/$s" 2>/dev/null || true
@@ -249,11 +252,12 @@ eh_templates_setup() {
   say "${BOLD}Your templates.${NC} We keep a private GitHub repository for you with"
   say "ready-made tools and project blueprints, called templates. This step"
   say "signs this machine in to GitHub, downloads a clean copy of that"
-  say "repository, and installs three templates every machine gets:"
+  say "repository, and installs four templates every machine gets:"
   say "  go               jump to any project in one command"
   say "  adopt-template   copies a template into your workspace and notes"
   say "                   where it came from"
   say "  securityOfficer  works through security advisories for your tools"
+  say "  claudeDoctor     Claude Doctor, for anything about Claude Code itself"
   say ""
 
   if ! command -v gh >/dev/null 2>&1; then
@@ -352,9 +356,17 @@ eh_templates_setup() {
         ;;
       *)
         # Blueprints: a working copy in the workspace, stamped with its origin.
-        if [ -e "$HOME/agentProjects/$t" ]; then
+        # Older bootstraps made an empty claudeDoctor folder; clear it so
+        # adopt-template (which never overwrites) can fill it.
+        if [ -d "$HOME/agentProjects/$t" ] && [ -z "$(ls -A "$HOME/agentProjects/$t" 2>/dev/null)" ]; then
+          rmdir "$HOME/agentProjects/$t"
+        fi
+        if [ -f "$HOME/agentProjects/$t/TEMPLATE-ORIGIN" ]; then
           ok "$t is already in your workspace."
           eh_record_adopted "$t" "already present when the bootstrap ran"
+        elif [ -e "$HOME/agentProjects/$t" ]; then
+          warn "~/agentProjects/$t already exists and did not come from your templates."
+          warn "Leaving it alone. Claude Doctor or we can help you swap it for the template."
         elif command -v adopt-template >/dev/null 2>&1 || [ -x "$HOME/.local/bin/adopt-template" ]; then
           sub_begin "adopt-template $t"
           PATH="$HOME/.local/bin:$PATH" adopt-template "$t" || warn "adopt-template could not copy $t."
