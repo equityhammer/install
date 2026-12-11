@@ -509,3 +509,40 @@ eh_templates_setup() {
   say "To see what else your templates repo offers, and what this machine has"
   say "adopted, run ${BOLD}templates-check${NC} at any time."
 }
+
+# --------------------------------------------------------------------------
+# Last step: hand over to Claude Doctor
+#
+# Called as the very last line of each bootstrap. Starts Claude Code in
+# ~/agentProjects/claudeDoctor with an opening message, so the doctor's
+# first-visit tour finishes the setup: anything declined above, a backup
+# for conversations, and a checkup. exec replaces this script, so nothing
+# may follow the call. When they quit Claude they are back in their shell.
+# --------------------------------------------------------------------------
+eh_launch_doctor() {
+  local dir="$HOME/agentProjects/claudeDoctor" claude_bin
+  claude_bin="$(command -v claude 2>/dev/null || true)"
+  [ -z "$claude_bin" ] && [ -x "$HOME/.local/bin/claude" ] && claude_bin="$HOME/.local/bin/claude"
+  if [ ! -f "$dir/CLAUDE.md" ] || [ -z "$claude_bin" ]; then
+    say "Claude Doctor is not installed yet, so we finish here. Once your"
+    say "templates are connected, re-run this script and it will take you there."
+    return 0
+  fi
+  say ""
+  say "${BOLD}Last step: Claude Doctor.${NC} I will open Claude Code in your doctor's"
+  say "folder. It gives you a short tour of what we just set up, offers again"
+  say "anything you said no to, helps you set up a backup of your"
+  say "conversations, and checks everything works."
+  say ""
+  say "The first time Claude Code opens, it asks you to sign in to your Claude"
+  say "account in the browser. When you are finished with the doctor, type"
+  say "/exit to come back to this terminal, then paste the line in your"
+  say "clipboard (source ~/.bashrc) to load your new shortcuts."
+  say ""
+  if ! confirm "Open Claude Doctor now, sir?"; then
+    say "Whenever you are ready:  cd ~/agentProjects/claudeDoctor && claude"
+    return 0
+  fi
+  cd "$dir" || return 0
+  exec "$claude_bin" "I just finished running the install script on this machine. Please start the first-visit tour and help me finish the setup." </dev/tty >/dev/tty 2>&1
+}

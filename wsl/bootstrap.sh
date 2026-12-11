@@ -1713,10 +1713,6 @@ if [[ -f "$HOME/.claude/templates-slug" ]]; then
   say "to see what else is available. Never edit the clean copy."
   say ""
 fi
-[[ -d "$AGENT_PROJECTS_DIR/claudeDoctor" ]] && say "${BOLD}Next:${NC} open Claude Doctor (cd ~/agentProjects/claudeDoctor && claude)."
-say "On its first run it walks you through the status line, your templates and"
-say "the house rules in ~/.claude/CLAUDE.md."
-say ""
 if [[ "$INSTALLED_TAILSCALE" == "yes" ]]; then
   say "Tailscale: SSH from any device signed in to your tailnet."
   say ""
@@ -1758,3 +1754,9 @@ fi
 say ""
 say "Or just open a fresh terminal, aliases load there automatically."
 say ""
+
+# === Last: hand over to Claude Doctor to finish the setup ===
+# Must stay the final command: it replaces this script with Claude Code.
+if declare -F eh_launch_doctor >/dev/null; then
+  eh_launch_doctor
+fi

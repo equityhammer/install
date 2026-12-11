@@ -1479,10 +1479,6 @@ if [[ -f "$HOME/.claude/templates-slug" ]]; then
   say "to see what else is available. Never edit the clean copy."
   say ""
 fi
-[[ -d "$AGENT_PROJECTS_DIR/claudeDoctor" ]] && say "${BOLD}Next:${NC} open Claude Doctor (cd ~/agentProjects/claudeDoctor && claude)."
-say "On its first run it walks you through the status line, your templates and"
-say "the house rules in ~/.claude/CLAUDE.md."
-say ""
 if [[ "$INSTALLED_TAILSCALE" == "yes" ]]; then
   say "Chrome Remote Desktop: this Mac is reachable from any device signed"
   say "in to the agent's Google account, at $REMOTE_DESKTOP_URL"
@@ -1520,3 +1516,9 @@ say ""
 say "Or just open a fresh Terminal window, aliases load there automatically."
 say ""
 ok "All wrapped up here, sir. A pleasure, as always."
+
+# === Last: hand over to Claude Doctor to finish the setup ===
+# Must stay the final command: it replaces this script with Claude Code.
+if declare -F eh_launch_doctor >/dev/null; then
+  eh_launch_doctor
+fi

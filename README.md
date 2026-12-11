@@ -61,6 +61,12 @@ doors.
     and `claudeDoctor` (copied into the workspace with `adopt-template`). Refuses to clone if `~/agentProjects`
     and an older `~/claudeProjects` are two separate real folders.
 
+  The bootstrap's last step offers to open Claude Code in `~/agentProjects/claudeDoctor`
+  with an opening message, so the doctor's first-visit tour finishes the setup: anything
+  declined, a backup for conversations, and a checkup. It replaces the script (`exec`), so
+  it must stay the final command in both bootstraps. Skipped with a short note when the
+  doctor or `claude` is not installed.
+
   Teaching what these are for (the status line, how templates work, sending improvements
   back) is Claude Doctor's job on its first run, not the script's. Claude Doctor is the
   `claudeDoctor` template; this repo no longer uses `thedoc`.
