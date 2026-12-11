@@ -16,7 +16,9 @@
 # small shim is the Windows-side front door. Everything after WSL is ready runs
 # through the same install.sh that Mac and WSL users hit directly.
 
-$ErrorActionPreference = 'Stop'
+# Forgiving on purpose: an error is reported (and can be sent to the team),
+# then the script carries on where it safely can. See Invoke-Main at the end.
+$ErrorActionPreference = 'Continue'
 
 $EntryUrl = 'https://raw.githubusercontent.com/equityhammer/install/main/install.sh'
 
@@ -25,9 +27,128 @@ function Write-Ok   { param($m) Write-Host "[10ofYou] $m" -ForegroundColor Green
 function Write-Warn { param($m) Write-Host "[10ofYou] $m" -ForegroundColor Yellow }
 function Write-Err  { param($m) Write-Host "[10ofYou] $m" -ForegroundColor Red }
 
+# --- Feedback: type 1 or 0 at any question to send a note to the 10ofYou team ---
+# Same service and token as the Mac/WSL installer (https://install.10ofyou.ai).
+# The token is saved in %USERPROFILE%\.10ofyou\install-token; the WSL side
+# reads it from there, so a Windows machine only connects once.
+$FeedbackUrl = 'https://install.10ofyou.ai'
+$StateDir    = Join-Path $env:USERPROFILE '.10ofyou'
+$TokenFile   = Join-Path $StateDir 'install-token'
+$LogFile     = Join-Path $StateDir 'install.log'
+$QueueDir    = Join-Path $StateDir 'feedback-queue'
+$Script:Step   = 'start'
+$Script:Errors = 0
+New-Item -ItemType Directory -Force -Path $StateDir, $QueueDir | Out-Null
+Add-Content -Path $LogFile -Value "`n=== install run $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), Windows $([Environment]::OSVersion.Version) ==="
+
+function Write-Log { param($m) Add-Content -Path $LogFile -Value "$(Get-Date -Format 'HH:mm:ss')  [$Script:Step]  $m" }
+
+function Get-FeedbackToken {
+    if ((Test-Path $TokenFile) -and (Get-Content $TokenFile -Raw).Trim()) { return (Get-Content $TokenFile -Raw).Trim() }
+    Write-EH ""
+    Write-EH "To send this to the 10ofYou team I need a one-time code. A 10ofYou"
+    Write-EH "team member reads you a 6-digit code from the team authenticator."
+    Write-EH "You only do this once on this machine. Press Enter to skip; your"
+    Write-EH "note is saved and sent later."
+    $label = Read-Host "[10ofYou] Your name or company (so the team knows who this is)"
+    if (-not $label) { $label = 'unknown' }
+    $label = "$label / $env:COMPUTERNAME"
+    for ($i = 0; $i -lt 3; $i++) {
+        $code = (Read-Host "[10ofYou] 6-digit code (Enter to skip)") -replace '\s', ''
+        if (-not $code) { return $null }
+        try {
+            $r = Invoke-RestMethod -Method Post -Uri "$FeedbackUrl/api/token" -ContentType 'application/json' `
+                -Body (@{ code = $code; label = $label; host = $env:COMPUTERNAME } | ConvertTo-Json) -TimeoutSec 20
+            if ($r.token) {
+                Set-Content -Path $TokenFile -Value $r.token -NoNewline
+                Write-Ok "Connected. This machine can now send feedback to the 10ofYou team."
+                Send-Queued
+                return $r.token
+            }
+        } catch {
+            $msg = $_.ErrorDetails.Message
+            try { $msg = ($msg | ConvertFrom-Json).error } catch { }
+            if (-not $msg) { $msg = $_.Exception.Message }
+            Write-Warn $msg
+        }
+    }
+    Write-Warn "No luck with the code. Your note is saved and will be sent next time."
+    return $null
+}
+
+function Send-Body {
+    param($Body)
+    if (-not (Test-Path $TokenFile)) { return $false }
+    $tok = (Get-Content $TokenFile -Raw).Trim()
+    try {
+        Invoke-RestMethod -Method Post -Uri "$FeedbackUrl/api/feedback" -ContentType 'application/json' `
+            -Headers @{ Authorization = "Bearer $tok" } -Body $Body -TimeoutSec 20 | Out-Null
+        return $true
+    } catch { return $false }
+}
+
+function Send-Queued {
+    $n = 0
+    foreach ($f in (Get-ChildItem -Path $QueueDir -Filter *.json -ErrorAction SilentlyContinue)) {
+        if (Send-Body (Get-Content $f.FullName -Raw)) { Remove-Item $f.FullName; $n++ } else { break }
+    }
+    if ($n -gt 0) { Write-Ok "Sent $n saved note(s) to the team." }
+}
+
+function Send-Feedback {
+    param($Kind, $Message, $Context = '')
+    $body = @{
+        kind = $Kind; message = $Message; step = $Script:Step
+        os = "Windows $([Environment]::OSVersion.Version)"; host = $env:COMPUTERNAME
+        version = '2026-12-11'; context = $Context
+    } | ConvertTo-Json
+    if (Send-Body $body) { return $true }
+    Set-Content -Path (Join-Path $QueueDir ("{0}-{1}.json" -f (Get-Date -Format 'yyyyMMddHHmmss'), (Get-Random))) -Value $body
+    return $false
+}
+
+function Invoke-FeedbackPrompt {
+    Write-EH ""
+    Write-EH "Feedback for the 10ofYou team: a problem, a question, or something"
+    Write-EH "confusing. I will include the step you are on and the last lines of"
+    Write-EH "the install log, nothing else."
+    $msg = Read-Host "[10ofYou] Your message (Enter to cancel)"
+    if (-not $msg) { Write-EH "Cancelled."; return }
+    Write-Log "feedback: $msg"
+    if (-not (Test-Path $TokenFile)) { Get-FeedbackToken | Out-Null }
+    $ctx = (Get-Content $LogFile -Tail 30 -ErrorAction SilentlyContinue) -join "`n"
+    if (Send-Feedback 'feedback' $msg $ctx) { Write-Ok "Sent. Thank you; the team will see it shortly." }
+    else { Write-Warn "Saved on this machine; it will be sent once it can be." }
+    Write-EH "Back to where we were."
+}
+
+# Read-Answer: Read-Host, except 1 or 0 opens feedback and asks again.
+function Read-Answer {
+    param($Prompt)
+    while ($true) {
+        $a = Read-Host "[10ofYou] $Prompt  (1 = feedback)"
+        if ($a -eq '1' -or $a -eq '0') { Invoke-FeedbackPrompt; continue }
+        return $a
+    }
+}
+
+function Report-Error {
+    param($What, $Detail)
+    $Script:Errors++
+    Write-Log "ERROR: $What :: $Detail"
+    Write-Warn "Something went wrong ($What). I noted it."
+    Write-Warn "  $Detail"
+    if (Test-Path $TokenFile) {
+        Send-Feedback 'error' "Windows step '$Script:Step' failed: $What" $Detail | Out-Null
+        Write-EH "The 10ofYou team has been sent the details."
+    } else {
+        Write-EH "Type 1 at the next question to send it to the 10ofYou team."
+    }
+}
+
 function Invoke-WslInstall {
     param($Prompt)
-    $ans = Read-Host "[10ofYou] $Prompt (Y/n)"
+    $ans = Read-Answer "$Prompt (Y/n)"
     if ($ans -eq '' -or $ans -match '^[Yy]') {
         Write-EH "Launching 'wsl --install' in an elevated window..."
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList '-NoExit','-Command','wsl --install'
@@ -39,6 +160,10 @@ function Invoke-WslInstall {
         Write-EH "     username and password. Complete that."
         Write-EH "  4. Open PowerShell again and paste the SAME line you just"
         Write-EH "     ran. This time it launches the setup inside WSL."
+        Write-EH ""
+        Write-EH "If that new window shows an error instead (for example 'already exists'),"
+        Write-EH "type 1 here to send it to the 10ofYou team, then close this window."
+        Read-Answer "Press Enter when you have read this" | Out-Null
     } else {
         Write-EH "No problem. Install WSL yourself later with:  wsl --install"
         Write-EH "Then re-run this line."
@@ -66,7 +191,7 @@ function Initialize-WindowsExtras {
         return
     }
 
-    $ans = Read-Host "[10ofYou] Install the missing tool(s) now via winget? (Y/n)"
+    $ans = Read-Answer "Install the missing tool(s) now via winget? (Y/n)"
     if (-not ($ans -eq '' -or $ans -match '^[Yy]')) {
         Write-EH "Skipping. You can install them later."
         return
@@ -85,91 +210,106 @@ function Initialize-WindowsExtras {
     Write-EH "If a tool was just installed, reopen your terminal (ideally Windows Terminal running pwsh) before continuing."
 }
 
-Write-EH "Equity Hammer installer (Windows)"
-Initialize-WindowsExtras
+function Invoke-Main {
+    Write-EH "10ofYou.ai installer (Windows)"
+        Write-EH "Type 1 at any question to send feedback or a problem to the 10ofYou team."
+    Initialize-WindowsExtras
 
-# --- Is the wsl command even present? ---
-$wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-if (-not $wsl) {
-    Write-Warn "WSL is not available on this machine yet."
-    Invoke-WslInstall "Install WSL now? Requires administrator rights and a reboot."
-    return
-}
-
-# --- WSL command exists; is a real Linux distro installed and runnable? ---
-# Don't parse `wsl -l -q` for the name: wsl.exe emits UTF-16LE and PowerShell
-# mangles it (e.g. "Ubuntu" -> "U"). Instead, just try to run a trivial command
-# in the DEFAULT distro and check the exit code. No text parsing, nothing to
-# truncate. The handoff below also uses the default distro (no -d), so a bad
-# name can never break it.
-function Test-DefaultDistro {
-    & wsl.exe -e true 2>$null | Out-Null
-    return ($LASTEXITCODE -eq 0)
-}
-
-# Names of the installed distros. WSL_UTF8=1 makes newer wsl.exe emit UTF-8;
-# stripping NULs covers older builds that still emit UTF-16LE. Only used to
-# tell "nothing installed" apart from "installed but not usable yet", never
-# to pick the handoff target.
-function Get-WslDistros {
-    $env:WSL_UTF8 = '1'
-    $raw = & wsl.exe -l -q 2>$null
-    Remove-Item Env:WSL_UTF8 -ErrorAction SilentlyContinue
-    if (-not $raw) { return @() }
-    return @($raw | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ -ne '' })
-}
-
-$hasDistro = Test-DefaultDistro
-
-if (-not $hasDistro) {
-    $distros = Get-WslDistros
-    if ($distros.Count -eq 0) {
-        Write-Warn "WSL is present but no Linux distro is installed."
-        Invoke-WslInstall "Install the default Ubuntu distro now? Requires a reboot."
+    $Script:Step = "check WSL"
+    # --- Is the wsl command even present? ---
+    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
+    if (-not $wsl) {
+        Write-Warn "WSL is not available on this machine yet."
+        Invoke-WslInstall "Install WSL now? Requires administrator rights and a reboot."
         return
     }
 
-    # A distro exists, so 'wsl --install' would fail with ERROR_ALREADY_EXISTS.
-    # Usual causes: no default set, or first-run user setup never finished.
-    Write-Warn "WSL has a Linux distro installed ($($distros -join ', ')), but it did not start."
-    $target = if ($distros -contains 'Ubuntu') { 'Ubuntu' } else { $distros[0] }
+    # --- WSL command exists; is a real Linux distro installed and runnable? ---
+    # Don't parse `wsl -l -q` for the name: wsl.exe emits UTF-16LE and PowerShell
+    # mangles it (e.g. "Ubuntu" -> "U"). Instead, just try to run a trivial command
+    # in the DEFAULT distro and check the exit code. No text parsing, nothing to
+    # truncate. The handoff below also uses the default distro (no -d), so a bad
+    # name can never break it.
+    function Test-DefaultDistro {
+        & wsl.exe -e true 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    }
 
-    Write-EH "Making $target the default distro..."
-    & wsl.exe --set-default $target 2>$null | Out-Null
+    # Names of the installed distros. WSL_UTF8=1 makes newer wsl.exe emit UTF-8;
+    # stripping NULs covers older builds that still emit UTF-16LE. Only used to
+    # tell "nothing installed" apart from "installed but not usable yet", never
+    # to pick the handoff target.
+    function Get-WslDistros {
+        $env:WSL_UTF8 = '1'
+        $raw = & wsl.exe -l -q 2>$null
+        Remove-Item Env:WSL_UTF8 -ErrorAction SilentlyContinue
+        if (-not $raw) { return @() }
+        return @($raw | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ -ne '' })
+    }
+
     $hasDistro = Test-DefaultDistro
 
     if (-not $hasDistro) {
-        Write-EH ""
-        Write-EH "$target is installed but not set up yet. Usually its first-time"
-        Write-EH "username and password were never chosen, or a reboot is pending."
-        Write-EH ""
-        Write-EH "Opening $target now. If it asks for a username and password, pick"
-        Write-EH "them, then type 'exit'. If it shows an error instead, reboot and try"
-        Write-EH "again, or send that error to Jarvis."
-        Write-EH ""
-        & wsl.exe -d $target
-        $hasDistro = Test-DefaultDistro
-        if (-not $hasDistro) {
-            Write-Err "$target still does not start. Reboot, then paste the same line again."
-            Write-EH "To see the error yourself:  wsl -d $target"
+        $distros = Get-WslDistros
+        if ($distros.Count -eq 0) {
+            Write-Warn "WSL is present but no Linux distro is installed."
+            Invoke-WslInstall "Install the default Ubuntu distro now? Requires a reboot."
             return
         }
+
+        # A distro exists, so 'wsl --install' would fail with ERROR_ALREADY_EXISTS.
+        # Usual causes: no default set, or first-run user setup never finished.
+        Write-Warn "WSL has a Linux distro installed ($($distros -join ', ')), but it did not start."
+        $target = if ($distros -contains 'Ubuntu') { 'Ubuntu' } else { $distros[0] }
+
+        Write-EH "Making $target the default distro..."
+        & wsl.exe --set-default $target 2>$null | Out-Null
+        $hasDistro = Test-DefaultDistro
+
+        if (-not $hasDistro) {
+            Write-EH ""
+            Write-EH "$target is installed but not set up yet. Usually its first-time"
+            Write-EH "username and password were never chosen, or a reboot is pending."
+            Write-EH ""
+            Write-EH "Opening $target now. If it asks for a username and password, pick"
+            Write-EH "them, then type 'exit'. If it shows an error instead, reboot and try"
+            Write-EH "again, or send that error to Jarvis."
+            Write-EH ""
+            & wsl.exe -d $target
+            $hasDistro = Test-DefaultDistro
+            if (-not $hasDistro) {
+                Write-Err "$target still does not start. Reboot, then paste the same line again."
+                Write-EH "To see the error yourself:  wsl -d $target"
+                return
+            }
+        }
+    }
+
+    $Script:Step = "hand off to WSL"
+    # --- We have a working default distro. Hand off to install.sh inside it. ---
+    Write-Ok "WSL is ready."
+    Write-EH "Handing off to the Jarvis setup inside WSL now..."
+    Write-EH ""
+
+    # Run install.sh in an interactive login shell so its prompts (which read from
+    # /dev/tty) work. install.sh detects Linux and runs the WSL bootstrap.
+    & wsl.exe -e bash -lic "curl -fsSL '$EntryUrl' | bash"
+
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        Report-Error "the setup inside WSL exited with code $code" "See ~/.10ofyou/install.log inside Ubuntu for details."
+        Write-EH "You can retry by pasting the same line again; it skips what is already done."
+    } else {
+        Write-Ok "WSL setup finished. Open your Ubuntu terminal to start working."
     }
 }
 
-# --- We have a working default distro. Hand off to install.sh inside it. ---
-Write-Ok "WSL is ready."
-Write-EH "Handing off to the Jarvis setup inside WSL now..."
-Write-EH ""
-
-# Run install.sh in an interactive login shell so its prompts (which read from
-# /dev/tty) work. install.sh detects Linux and runs the WSL bootstrap.
-& wsl.exe -e bash -lic "curl -fsSL '$EntryUrl' | bash"
-
-$code = $LASTEXITCODE
-if ($code -ne 0) {
-    Write-Err "The WSL setup exited with code $code."
-    Write-EH "You can retry by pasting the same line again."
-} else {
-    Write-Ok "WSL setup finished. Open your Ubuntu terminal to start working."
+try {
+    Invoke-Main
+} catch {
+    Report-Error "unexpected error" ($_ | Out-String)
+    Read-Answer "Press Enter to finish" | Out-Null
+} finally {
+    if ($Script:Errors -gt 0) { Write-Warn "$Script:Errors problem(s) this run. Log: $LogFile" }
+    Send-Queued
 }

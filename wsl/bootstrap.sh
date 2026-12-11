@@ -49,7 +49,11 @@
 #      failure guard, so a transient network error there aborts the whole
 #      run via the ERR trap instead of degrading like the npm steps do.
 
-set -euo pipefail
+# Forgiving on purpose: no "set -e". A failed command is reported by the ERR
+# trap (eh_on_error in shared/feedback.sh), logged, optionally sent to the
+# 10ofYou team, and the script keeps going. -E makes the trap fire inside
+# functions too. No "set -u" either: an unset variable should not end a run.
+set -Eo pipefail
 
 # === config (edit if URLs change) ===
 AGENT_PROJECTS_DIR="$HOME/agentProjects"
@@ -188,9 +192,10 @@ err()  { printf "%s  ${RED}✗${NC}  " "$PFX" >&2; type_text "$1"; printf "\n" >
 hd() {
   clear_skip
   local msg="$1"
+  EH_CURRENT_STEP="$msg"
   printf "\n" >&2
   printf "${HAMMER}${BOLD}═══════════════════════════════════════════════════════════════${NC}\n" >&2
-  printf "${ON_HAMMER}  EH JARVIS AGENT SETUP  ${NC}  ${HAMMER}${BOLD}%s${NC}\n" "$msg" >&2
+  printf "${ON_HAMMER}  10ofYou JARVIS AGENT SETUP  ${NC}  ${HAMMER}${BOLD}%s${NC}\n" "$msg" >&2
   printf "${HAMMER}${BOLD}═══════════════════════════════════════════════════════════════${NC}\n" >&2
 }
 
@@ -201,17 +206,22 @@ sub_end()   { printf "${DIM}─── %s output above ───${NC}\n" "$1" >&2
 
 press_enter() {
   clear_skip
-  local prompt="${1:-Press enter to continue}"
-  printf "%s  ${YELLOW}? %s${NC}: " "$PFX" "$prompt" >&2
-  IFS= read -r _ </dev/tty || true
+  local prompt="${1:-Press enter to continue}" ans
+  while true; do
+    printf "%s  ${YELLOW}? %s${NC}%s: " "$PFX" "$prompt" " ${DIM}(1 = feedback)${NC}" >&2
+    IFS= read -r ans </dev/tty || ans=""
+    if declare -F eh_is_feedback_key >/dev/null 2>&1 && eh_is_feedback_key "$ans"; then eh_feedback_prompt; continue; fi
+    return 0
+  done
 }
 
 confirm() {
   clear_skip
   local q="$1" ans
   while true; do
-    printf "%s  ${YELLOW}? %s [Y/n]${NC} " "$PFX" "$q" >&2
+    printf "%s  ${YELLOW}? %s [Y/n]${NC}%s " "$PFX" "$q" " ${DIM}(1 = feedback)${NC}" >&2
     IFS= read -r ans </dev/tty || ans=""
+    if declare -F eh_is_feedback_key >/dev/null 2>&1 && eh_is_feedback_key "$ans"; then eh_feedback_prompt; continue; fi
     case "${ans:-y}" in
       [Yy]*|"") return 0 ;;
       [Nn]*)    return 1 ;;
@@ -222,13 +232,17 @@ confirm() {
 ask() {
   clear_skip
   local q="$1" default="${2:-}" ans
-  if [[ -n "$default" ]]; then
-    printf "%s  ${YELLOW}? %s [%s]:${NC} " "$PFX" "$q" "$default" >&2
-  else
-    printf "%s  ${YELLOW}? %s:${NC} " "$PFX" "$q" >&2
-  fi
-  IFS= read -r ans </dev/tty || ans=""
-  printf "%s" "${ans:-$default}"
+  while true; do
+    if [[ -n "$default" ]]; then
+      printf "%s  ${YELLOW}? %s [%s]:${NC}%s " "$PFX" "$q" "$default" " ${DIM}(1 = feedback)${NC}" >&2
+    else
+      printf "%s  ${YELLOW}? %s:${NC}%s " "$PFX" "$q" " ${DIM}(1 = feedback)${NC}" >&2
+    fi
+    IFS= read -r ans </dev/tty || ans=""
+    if declare -F eh_is_feedback_key >/dev/null 2>&1 && eh_is_feedback_key "$ans"; then eh_feedback_prompt; continue; fi
+    printf "%s" "${ans:-$default}"
+    return 0
+  done
 }
 
 # vocab: define a technical term in plain English. Used by
@@ -355,6 +369,7 @@ explain_or_continue() {
   while true; do
     printf "%s  ${YELLOW}? Press enter to continue, or type a term to define (or 'help'):${NC} " "$PFX" >&2
     IFS= read -r input </dev/tty || input=""
+    if declare -F eh_is_feedback_key >/dev/null 2>&1 && eh_is_feedback_key "$input"; then eh_feedback_prompt; continue; fi
     if [[ -z "$input" ]] || [[ "$input" == "continue" ]]; then
       return 0
     fi
@@ -375,6 +390,7 @@ ack() {
     printf "%s  ${YELLOW}? %s${NC}\n" "$PFX" "$q" >&2
     printf "%s    Type '${BOLD}I understand${NC}' to continue, or '${BOLD}No${NC}' to abort: " "$PFX" >&2
     IFS= read -r ans </dev/tty || ans=""
+    if declare -F eh_is_feedback_key >/dev/null 2>&1 && eh_is_feedback_key "$ans"; then eh_feedback_prompt; continue; fi
     lower=$(printf '%s' "$ans" | tr '[:upper:]' '[:lower:]' | sed 's/[[:space:][:punct:]]*$//; s/^[[:space:]]*//')
     case "$lower" in
       "i understand"|"iunderstand")
@@ -482,8 +498,12 @@ if [[ -f "$STATE_FILE" ]]; then RESUME_AVAILABLE="yes"; fi
 section_gate() {
   local key="$1" ans
   if grep -qxF "$key" "$STATE_FILE" 2>/dev/null; then
-    printf "%s  ${YELLOW}? Completed on a previous run. Press ENTER to skip it, or type 'y' to run it again:${NC} " "$PFX" >&2
-    IFS= read -r ans </dev/tty || ans=""
+    while true; do
+      printf "%s  ${YELLOW}? Completed on a previous run. Press ENTER to skip it, or type 'y' to run it again:${NC}%s " "$PFX" " ${DIM}(1 = feedback)${NC}" >&2
+      IFS= read -r ans </dev/tty || ans=""
+      if declare -F eh_is_feedback_key >/dev/null 2>&1 && eh_is_feedback_key "$ans"; then eh_feedback_prompt; continue; fi
+      break
+    done
     case "$ans" in
       [Yy]*) return 0 ;;
       *) ok "Skipping; already done."; return 1 ;;
@@ -499,7 +519,34 @@ section_done() {
   grep -qxF "$key" "$STATE_FILE" 2>/dev/null || printf '%s\n' "$key" >> "$STATE_FILE"
 }
 
-trap 'err "Script aborted on line $LINENO"; exit 1' ERR
+# Shared steps live in shared/ beside this script (a local checkout) or are
+# fetched from the published repo. eh_load_shared <file> sources one of them.
+eh_load_shared() {
+  local name="$1" here="" f
+  case "${BASH_SOURCE[0]:-}" in
+    */*) here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" ;;
+  esac
+  if [[ -n "$here" && -f "$here/../shared/$name" ]]; then
+    EH_SHARED_DIR="$here/../shared"
+    # shellcheck disable=SC1090
+    . "$EH_SHARED_DIR/$name"
+    return 0
+  fi
+  f="$(mktemp "${TMPDIR:-/tmp}/eh-shared.XXXXXX")"
+  if curl -fsSL "https://raw.githubusercontent.com/equityhammer/install/main/shared/$name" -o "$f"; then
+    # shellcheck disable=SC1090
+    . "$f"; rm -f "$f"; return 0
+  fi
+  rm -f "$f"; return 1
+}
+
+# Feedback and error reporting, needed from the first prompt on.
+if eh_load_shared feedback.sh; then
+  trap 'eh_on_error $? $LINENO "$BASH_COMMAND"' ERR
+else
+  # Offline or GitHub unreachable: still never stop on an error.
+  trap 'warn "Something went wrong on line $LINENO; continuing."' ERR
+fi
 
 # === preflight ===
 hd "Equity Hammer WSL / Ubuntu bootstrap"
@@ -647,14 +694,15 @@ else
   GIT_NAME="$(ask "Your name (for git commits)" "$GIT_NAME")"
   GIT_EMAIL="$(ask "Your email (for git commits)" "$GIT_EMAIL")"
   if [[ -z "$GIT_NAME" || -z "$GIT_EMAIL" ]]; then
-    err "Both name and email are required."
-    exit 1
+    warn "Git needs both a name and an email; skipping this for now."
+    warn "Claude Doctor can set it later, or run: git config --global user.name \"Your Name\""
+  else
+    git config --global user.name  "$GIT_NAME"
+    git config --global user.email "$GIT_EMAIL"
+    git config --global init.defaultBranch main
+    git config --global pull.rebase false
+    ok "Configured."
   fi
-  git config --global user.name  "$GIT_NAME"
-  git config --global user.email "$GIT_EMAIL"
-  git config --global init.defaultBranch main
-  git config --global pull.rebase false
-  ok "Configured."
 fi
 verify_path git
 
@@ -1454,26 +1502,8 @@ fi
 
 # === 8b. Standard Claude Code setup + 8c. GitHub and templates ===
 # Shared with mac/bootstrap.sh; see shared/claude-setup.sh.
-eh_load_shared() {
-  local here="" f
-  case "${BASH_SOURCE[0]:-}" in
-    */*) here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" ;;
-  esac
-  if [[ -n "$here" && -f "$here/../shared/claude-setup.sh" ]]; then
-    EH_SHARED_DIR="$here/../shared"
-    # shellcheck source=../shared/claude-setup.sh
-    . "$EH_SHARED_DIR/claude-setup.sh"
-    return 0
-  fi
-  f="$(mktemp "${TMPDIR:-/tmp}/eh-shared.XXXXXX")"
-  if curl -fsSL "https://raw.githubusercontent.com/equityhammer/install/main/shared/claude-setup.sh" -o "$f"; then
-    # shellcheck disable=SC1090
-    . "$f"; rm -f "$f"; return 0
-  fi
-  rm -f "$f"; return 1
-}
 EH_SHARED_LOADED="no"
-if eh_load_shared; then EH_SHARED_LOADED="yes"; else
+if eh_load_shared claude-setup.sh; then EH_SHARED_LOADED="yes"; else
   warn "Could not download the shared setup steps; skipping 8b and 8c. Re-run later."
 fi
 
@@ -1680,8 +1710,8 @@ say ""
 say "${BOLD}Once you have a working SSH session from the Windows side,${NC}"
 say "come back to this terminal and press enter below."
 say ""
-say "${BOLD}If something does not work,${NC} message Jarvis at"
-say "  https://equityhammer.com/Jarvis"
+say "${BOLD}If something does not work,${NC} type 1 at any question to tell"
+say "the team, or see https://install.10ofyou.ai"
 say ""
 
 press_enter "Press enter once 'ssh ${WSL_USER}@localhost' from Windows lands you in a shell, sir"
@@ -1755,7 +1785,10 @@ say ""
 say "Or just open a fresh terminal, aliases load there automatically."
 say ""
 
-# === Last: hand over to Claude Doctor to finish the setup ===
+# === Problems this run, then hand over to Claude Doctor ===
+if declare -F eh_error_summary >/dev/null; then
+  eh_error_summary
+fi
 # Must stay the final command: it replaces this script with Claude Code.
 if declare -F eh_launch_doctor >/dev/null; then
   eh_launch_doctor
