@@ -1,0 +1,27 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "~/.claude/statusline.sh"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(ls:*)",
+      "Bash(rg:*)",
+      "Bash(jq:*)",
+      "Read(~/**)"
+    ],
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.cloudflared/**)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/credentials.json)",
+      "Read(**/.credentials.json)"
+    ]
+  },
+  "env": {},
+  "cleanupPeriodDays": 3650
+}

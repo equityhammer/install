@@ -16,6 +16,10 @@
 #   7. Tailscale (required for agent building; 8a sign in, 8b invite Will,
 #      8c invite personal email for own devices)
 #   8. Claude Code (Node via NodeSource + npm install; verifies PATH)
+#   8b. Standard Claude Code setup (gh, jq, ripgrep; settings.json merged,
+#       starter global CLAUDE.md, status line, tmux.conf, skills)
+#   8c. GitHub sign-in, client name, clean copy of the templates repo, and
+#       the baseline templates (go, adopt-template, securityOfficer)
 #   9. OpenClaw (ack gate + npm install; does NOT auto-onboard)
 #  10. PATH verification across every tool installed
 #  11. Headless SSH test from the Windows host
@@ -1459,7 +1463,46 @@ else
 fi
 
 section_done "08-claude"
-press_enter "Press enter to continue, sir; next is OpenClaw"
+press_enter "Press enter to continue, sir; next is the standard Claude Code setup"
+fi
+
+# === 8b. Standard Claude Code setup + 8c. GitHub and templates ===
+# Shared with mac/bootstrap.sh; see shared/claude-setup.sh.
+eh_load_shared() {
+  local here="" f
+  case "${BASH_SOURCE[0]:-}" in
+    */*) here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" ;;
+  esac
+  if [[ -n "$here" && -f "$here/../shared/claude-setup.sh" ]]; then
+    EH_SHARED_DIR="$here/../shared"
+    # shellcheck source=../shared/claude-setup.sh
+    . "$EH_SHARED_DIR/claude-setup.sh"
+    return 0
+  fi
+  f="$(mktemp "${TMPDIR:-/tmp}/eh-shared.XXXXXX")"
+  if curl -fsSL "https://raw.githubusercontent.com/equityhammer/install/main/shared/claude-setup.sh" -o "$f"; then
+    # shellcheck disable=SC1090
+    . "$f"; rm -f "$f"; return 0
+  fi
+  rm -f "$f"; return 1
+}
+EH_SHARED_LOADED="no"
+if eh_load_shared; then EH_SHARED_LOADED="yes"; else
+  warn "Could not download the shared setup steps; skipping 8b and 8c. Re-run later."
+fi
+
+hd "Step 8b: Standard Claude Code setup"
+if [[ "$EH_SHARED_LOADED" == "yes" ]] && section_gate "08b-claude-setup"; then
+  eh_claude_setup
+  section_done "08b-claude-setup"
+  press_enter "Press enter to continue, sir; next we connect your templates"
+fi
+
+hd "Step 8c: GitHub and your templates"
+if [[ "$EH_SHARED_LOADED" == "yes" ]] && section_gate "08c-templates"; then
+  eh_templates_setup
+  section_done "08c-templates"
+  press_enter "Press enter to continue, sir; next is OpenClaw"
 fi
 
 # === 9. OpenClaw (required for agent building) ===
@@ -1680,6 +1723,15 @@ say "  dcc-<project>   continue, with --dangerously-skip-permissions"
 say "  dcn-<project>   new, with --dangerously-skip-permissions"
 say ""
 say "Re-run 'generate-cc-aliases' anytime you add a new project folder."
+say ""
+if [[ -f "$HOME/.claude/templates-slug" ]]; then
+  say "Templates: clean copy in ~/agentProjects/_templates/; run 'templates-check'"
+  say "to see what else is available. Never edit the clean copy."
+  say ""
+fi
+say "${BOLD}Next:${NC} open Claude Doctor (cd ~/agentProjects/claudeDoctor && claude)."
+say "On its first run it walks you through the status line, your templates and"
+say "the house rules in ~/.claude/CLAUDE.md."
 say ""
 if [[ "$INSTALLED_TAILSCALE" == "yes" ]]; then
   say "Tailscale: SSH from any device signed in to your tailnet."

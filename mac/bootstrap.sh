@@ -12,6 +12,10 @@
 #   7. tmux + project aliases (cc-/cn-/dcc-/dcn- direct, tcc-/tcn-/tdcc-/tdcn- in tmux)
 #   8. Tailscale (required for agent building, asks for confirmation)
 #   9. Claude Code (required for agent building, asks; verifies PATH)
+#   9b. Standard Claude Code setup (gh, jq, ripgrep; settings.json merged,
+#       starter global CLAUDE.md, status line, tmux.conf, skills)
+#   9c. GitHub sign-in, client name, clean copy of the templates repo, and
+#       the baseline templates (go, adopt-template, securityOfficer)
 #  10. OpenClaw (required for agent building, asks; npm install + onboard daemon)
 #  11. PATH verification across every tool installed
 #  12. Headless test instructions (run after script exits)
@@ -1248,7 +1252,39 @@ else
   warn "  npm install -g @anthropic-ai/claude-code"
 fi
 
-press_enter "Press enter to continue, sir; next is OpenClaw"
+press_enter "Press enter to continue, sir; next is the standard Claude Code setup"
+
+# === 9b. Standard Claude Code setup + 9c. GitHub and templates ===
+# Shared with wsl/bootstrap.sh; see shared/claude-setup.sh.
+eh_load_shared() {
+  local here="" f
+  case "${BASH_SOURCE[0]:-}" in
+    */*) here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" ;;
+  esac
+  if [[ -n "$here" && -f "$here/../shared/claude-setup.sh" ]]; then
+    EH_SHARED_DIR="$here/../shared"
+    # shellcheck source=../shared/claude-setup.sh
+    . "$EH_SHARED_DIR/claude-setup.sh"
+    return 0
+  fi
+  f="$(mktemp "${TMPDIR:-/tmp}/eh-shared.XXXXXX")"
+  if curl -fsSL "https://raw.githubusercontent.com/equityhammer/install/main/shared/claude-setup.sh" -o "$f"; then
+    # shellcheck disable=SC1090
+    . "$f"; rm -f "$f"; return 0
+  fi
+  rm -f "$f"; return 1
+}
+if eh_load_shared; then
+  hd "Step 9b: Standard Claude Code setup"
+  eh_claude_setup
+  press_enter "Press enter to continue, sir; next we connect your templates"
+
+  hd "Step 9c: GitHub and your templates"
+  eh_templates_setup
+  press_enter "Press enter to continue, sir; next is OpenClaw"
+else
+  warn "Could not download the shared setup steps; skipping 9b and 9c. Re-run later."
+fi
 
 # === 10. OpenClaw (required for agent building) ===
 hd "Step 10: OpenClaw"
@@ -1454,6 +1490,15 @@ say "  dcc-<project>   continue, with --dangerously-skip-permissions"
 say "  dcn-<project>   new, with --dangerously-skip-permissions"
 say ""
 say "Re-run 'generate-cc-aliases' anytime you add a new project folder."
+say ""
+if [[ -f "$HOME/.claude/templates-slug" ]]; then
+  say "Templates: clean copy in ~/agentProjects/_templates/; run 'templates-check'"
+  say "to see what else is available. Never edit the clean copy."
+  say ""
+fi
+say "${BOLD}Next:${NC} open Claude Doctor (cd ~/agentProjects/claudeDoctor && claude)."
+say "On its first run it walks you through the status line, your templates and"
+say "the house rules in ~/.claude/CLAUDE.md."
 say ""
 if [[ "$INSTALLED_TAILSCALE" == "yes" ]]; then
   say "Chrome Remote Desktop: this Mac is reachable from any device signed"
