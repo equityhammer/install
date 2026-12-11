@@ -34,7 +34,11 @@ doors.
   `wsl/bootstrap.sh`.
 - **`install.ps1`** - checks for WSL. If missing, offers `wsl --install` (needs admin +
   a reboot), then asks the user to reboot, finish the Ubuntu username/password setup, and
-  paste the same line again. If WSL is ready, it hands off into the distro.
+  paste the same line again. If WSL is ready it prepares Windows first, each step asked:
+  an IT checklist on company-managed PCs, an SSH key for the Windows user (passed into
+  Ubuntu), a scheduled task that starts WSL at boot with nobody signed in, and Chrome
+  Remote Desktop. Then it hands off into the distro, where SSH listens on port 2222 with
+  root login off, and password login is turned off once a key is confirmed to work.
 - **`mac/bootstrap.sh`** and **`wsl/bootstrap.sh`** - the guided "Jarvis" setup: base
   tooling, Claude Code, the standard project workspace, aliases, and (with confirmation)
   Tailscale and OpenClaw. Idempotent, reads prompts from the terminal, stores no secrets,

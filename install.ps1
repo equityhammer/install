@@ -229,6 +229,146 @@ function Initialize-WindowsExtras {
     Write-EH "If a tool was just installed, reopen your terminal (ideally Windows Terminal running pwsh) before continuing."
 }
 
+# Yes/no with the 1/0 feedback hook. Enter means yes.
+function Confirm-Step {
+    param($Prompt)
+    $a = Read-Answer "$Prompt (Y/n)"
+    return ($a -eq '' -or $a -match '^[Yy]')
+}
+
+# --- Windows-side preparation, run once WSL works and before the hand-off ---
+# Each step explains itself and asks first; a failure is reported, never fatal.
+
+function Test-CompanyManaged {
+    $s = (& dsregcmd.exe /status 2>$null) -join "`n"
+    return ($s -match 'AzureAdJoined\s*:\s*YES' -or $s -match 'DomainJoined\s*:\s*YES')
+}
+
+function Show-CompanyChecklist {
+    $Script:Step = "company-managed PC check"
+    if (-not (Test-CompanyManaged)) { return }
+    Write-EH ""
+    Write-EH "This PC is managed by a company directory (Microsoft Entra ID or Active"
+    Write-EH "Directory). Setups like this go much faster when IT has covered these first:"
+    Write-EH "  1. A local admin sign-in for the install. At the Windows admin prompt,"
+    Write-EH "     type it as .\adminname (dot, backslash, then the name)."
+    Write-EH "  2. Permission to install WSL and the Virtual Machine Platform."
+    Write-EH "  3. Outbound access to Anthropic, GitHub, Tailscale and Google."
+    Write-EH "  4. Whether IT policy turns on Windows' own SSH server (we use port 2222,"
+    Write-EH "     so it will not clash, but it is good to know)."
+    Write-EH "  5. If the agent's Tailscale account signs in with Microsoft, admin"
+    Write-EH "     consent for the Tailscale app in Entra ID."
+    Write-EH "  6. For the startup task later on: if the agent's account is a standard"
+    Write-EH "     user, the 'Log on as a batch job' right for that account."
+    Write-EH "Details: https://install.10ofyou.ai/windows/"
+    Read-Answer "Press Enter to carry on (type 1 if you want to tell us something)" | Out-Null
+}
+
+function Initialize-SshKey {
+    $Script:Step = "Windows SSH key"
+    $sshDir = Join-Path $env:USERPROFILE '.ssh'
+    $key = Join-Path $sshDir 'id_ed25519'
+    if (-not (Test-Path "$key.pub")) {
+        if (-not (Get-Command ssh-keygen.exe -ErrorAction SilentlyContinue)) {
+            Write-Warn "ssh-keygen is not on this PC (Windows' OpenSSH client), so I cannot make a key."
+            Write-Warn "You can still log in to Ubuntu with its password; Claude Doctor can set up a key later."
+            return
+        }
+        Write-EH ""
+        Write-EH "SSH key: a pair of files that lets this PC log in to Ubuntu without a"
+        Write-EH "password. The private half never leaves this PC ($key)."
+        if (-not (Confirm-Step "Create an SSH key for this Windows user?")) { return }
+        New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
+        & cmd.exe /c "ssh-keygen -q -t ed25519 -N `"`" -C `"$env:USERNAME@$env:COMPUTERNAME`" -f `"$key`""
+        if (-not (Test-Path "$key.pub")) { Report-Error "could not create an SSH key" "ssh-keygen did not write $key.pub"; return }
+        Write-Ok "SSH key created."
+    } else {
+        Write-Ok "This Windows user already has an SSH key; Ubuntu will trust it."
+    }
+    $env:EH_WIN_PUBKEY = (Get-Content "$key.pub" -Raw).Trim()
+    $env:WSLENV = if ($env:WSLENV) { "$($env:WSLENV):EH_WIN_PUBKEY" } else { 'EH_WIN_PUBKEY' }
+}
+
+function Register-WslStartupTask {
+    $Script:Step = "keep WSL running after a restart"
+    $taskName = '10ofYou keep WSL running'
+    $distro = (& wsl.exe -e sh -c 'printf %s "$WSL_DISTRO_NAME"' 2>$null)
+    if (-not $distro) { $distro = 'Ubuntu' }
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        Write-Ok "The startup task '$taskName' is already set up."
+    } else {
+        Write-EH ""
+        Write-EH "Keep Ubuntu running after a restart: SSH and Tailscale live inside Ubuntu,"
+        Write-EH "and Windows only starts Ubuntu when someone opens it. A scheduled task"
+        Write-EH "named '$taskName' will start it at boot, even when nobody is signed in,"
+        Write-EH "so the agent can be reached after a power cut or a Windows update."
+        Write-EH "It needs an administrator to approve once (a Windows prompt)."
+        if (Confirm-Step "Set up the startup task?") {
+            $user = "$env:USERDOMAIN\$env:USERNAME"
+            $inner = @"
+`$a = New-ScheduledTaskAction -Execute 'wsl.exe' -Argument '-d $distro -u root -e sleep infinity'
+`$t = New-ScheduledTaskTrigger -AtStartup
+`$p = New-ScheduledTaskPrincipal -UserId '$user' -LogonType S4U -RunLevel Limited
+`$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+Register-ScheduledTask -TaskName '$taskName' -Action `$a -Trigger `$t -Principal `$p -Settings `$s -Force | Out-Null
+"@
+            $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner))
+            try {
+                Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -ArgumentList '-NoProfile','-EncodedCommand',$enc
+            } catch {
+                Report-Error "the startup task was not created" $_.Exception.Message
+            }
+            if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+                Write-Ok "Startup task created. Test it once: restart, do not sign in, and SSH in from another device."
+            } else {
+                Write-Warn "The startup task is not there (the admin prompt may have been declined)."
+                Write-Warn "Paste the install line again later to retry, or ask IT to create it."
+            }
+        }
+    }
+    # Stop WSL shutting its virtual machine down when idle. Takes effect after the next restart.
+    $cfg = Join-Path $env:USERPROFILE '.wslconfig'
+    $text = if (Test-Path $cfg) { Get-Content $cfg -Raw } else { '' }
+    if ($text -notmatch '(?im)^\s*vmIdleTimeout\s*=') {
+        if ($text -match '(?im)^\s*\[wsl2\]\s*$') {
+            $text = [regex]::Replace($text, '(?im)^(\s*\[wsl2\]\s*)$', "`$1`r`nvmIdleTimeout=-1", 1)
+        } else {
+            $text = $text.TrimEnd() + "`r`n`r`n[wsl2]`r`nvmIdleTimeout=-1`r`n"
+        }
+        Set-Content -Path $cfg -Value $text.TrimStart() -NoNewline
+        Write-Ok "WSL will no longer shut down when idle (after the next restart)."
+    }
+}
+
+function Install-ChromeRemoteDesktop {
+    $Script:Step = "Chrome Remote Desktop"
+    if (Get-Service -Name chromoting -ErrorAction SilentlyContinue) {
+        Write-Ok "Chrome Remote Desktop is already installed on this PC."
+        return
+    }
+    Write-EH ""
+    Write-EH "Chrome Remote Desktop lets the team see this PC's screen from anywhere,"
+    Write-EH "for the times SSH is down. It is protected by the agent's own Google"
+    Write-EH "account and a PIN. Use the agent's Google account, not a personal one."
+    if (-not (Confirm-Step "Install Chrome and Chrome Remote Desktop now?")) { return }
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+        foreach ($id in 'Google.Chrome', 'Google.ChromeRemoteDesktopHost') {
+            winget install --id $id -e --source winget --accept-package-agreements --accept-source-agreements
+            if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
+                Report-Error "winget could not install $id (exit $LASTEXITCODE)" "On a company PC this is often error 2503: install it from an administrator account, or ask IT to deploy it."
+            }
+        }
+    } else {
+        Write-Warn "winget is not available; the page below has a download button instead."
+    }
+    Start-Process 'https://remotedesktop.google.com/access'
+    Write-EH "In the page that just opened:"
+    Write-EH "  1. Sign in with the agent's Google account."
+    Write-EH "  2. Under 'Remote Access', click Turn on (download the host if it asks)."
+    Write-EH "  3. Name this computer, then choose a PIN of at least 6 digits."
+    Read-Answer "Press Enter when the computer shows as Online" | Out-Null
+}
+
 function Invoke-Main {
     Write-EH "10ofYou.ai installer (Windows)"
         Write-EH "Type 1 at any question to send feedback or a problem to the 10ofYou team."
@@ -307,6 +447,12 @@ function Invoke-Main {
     $Script:Step = "hand off to WSL"
     # --- We have a working default distro. Hand off to install.sh inside it. ---
     Write-Ok "WSL is ready."
+
+    Show-CompanyChecklist
+    Initialize-SshKey
+    Register-WslStartupTask
+    Install-ChromeRemoteDesktop
+    $Script:Step = "hand off to WSL"
     Write-EH "Handing off to the Jarvis setup inside WSL now..."
     Write-EH ""
 

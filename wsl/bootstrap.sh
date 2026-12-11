@@ -33,7 +33,7 @@
 #
 # Known limitations (WSL-specific, not yet handled in code; Jarvis covers
 # these manually when they come up):
-#   1. Port 22 collision. If Windows has its own OpenSSH Server running,
+#   1. (Fixed: sshd now listens on 2222.) Port 22 collision. If Windows has its own OpenSSH Server running,
 #      'ssh user@localhost' from Windows reaches Windows, not this WSL
 #      distro (both listen on port 22). Step 3's SSH check can pass against
 #      the wrong host. Workaround: stop the Windows sshd, or run WSL's sshd
@@ -769,32 +769,89 @@ else
   fi
 fi
 
-# Compute the hostname / address the user should connect to.
-WSL_USER="$(id -un)"
-WSL_HOST="$(hostname 2>/dev/null || echo localhost)"
+# Port 2222, not 22: Windows' own SSH server (often switched on by company IT)
+# also wants 22, and then 'ssh localhost' from Windows lands in Windows.
+EH_SSH_CONF=/etc/ssh/sshd_config.d/10-10ofyou.conf
+eh_sshd_restart() {
+  if [[ "$SSH_ENABLED" == "yes" ]] && command -v systemctl >/dev/null 2>&1 && systemctl list-units --type=service >/dev/null 2>&1; then
+    # Ubuntu 24.04 starts sshd from ssh.socket on port 22; run the service directly instead.
+    sudo systemctl disable --now ssh.socket </dev/tty >/dev/null 2>&1 || true
+    sudo systemctl enable ssh </dev/tty >/dev/null 2>&1 || true
+    sudo systemctl restart ssh </dev/tty
+  else
+    sudo service ssh restart </dev/tty
+  fi
+}
+say ""
+say "${BOLD}Locking SSH down:${NC} it will listen on port ${BOLD}2222${NC} (so it never"
+say "clashes with Windows' own SSH server), and logging in as root is turned off."
+if ! sudo test -f "$EH_SSH_CONF"; then
+  printf 'Port 2222\nPermitRootLogin no\n' | sudo tee "$EH_SSH_CONF" >/dev/null
+fi
+eh_sshd_restart || warn "Could not restart sshd; check 'sudo systemctl status ssh'."
+if ss -ltn 2>/dev/null | grep -q ':2222 '; then ok "SSH is listening on port 2222."; else warn "SSH does not seem to be listening on 2222 yet."; fi
 
+# Keys: the Windows user's key (passed in by the Windows installer) plus any
+# other operators' public keys pasted here.
+mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
+touch "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys"
+eh_add_key() {
+  local k="$1"
+  case "$k" in ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*\ *|sk-*\ *) ;; *) warn "That does not look like a public key (it should start with ssh-ed25519)."; return 1 ;; esac
+  if grep -qF "$(printf '%s' "$k" | awk '{print $2}')" "$HOME/.ssh/authorized_keys"; then
+    ok "Key already trusted."
+  else
+    printf '%s\n' "$k" >> "$HOME/.ssh/authorized_keys"; ok "Key added."
+  fi
+}
+if [[ -n "${EH_WIN_PUBKEY:-}" ]]; then
+  say "Trusting the SSH key of the Windows user who started this install."
+  eh_add_key "$(printf '%s' "$EH_WIN_PUBKEY" | tr -d '\r')" || true
+fi
 say ""
-say "${BOLD}From your Windows host${NC} (PowerShell, Windows Terminal, etc.),"
-say "open a new window and try:"
+say "${BOLD}Other people who will reach this agent${NC} each need their own key."
+say "On their own computer they run:  ssh-keygen -t ed25519"
+say "and send you the contents of the file ending in ${BOLD}.pub${NC} (never the other one)."
+while :; do
+  EH_K="$(ask "Paste one public key now, or press Enter if there are no more")"
+  [[ -z "$EH_K" ]] && break
+  eh_add_key "$EH_K" || true
+done
+EH_NKEYS="$(grep -c '^\(ssh-\|ecdsa-\|sk-\)' "$HOME/.ssh/authorized_keys" 2>/dev/null || true)"
+EH_NKEYS="${EH_NKEYS:-0}"
+
+WSL_USER="$(id -un)"
 say ""
-say "  ssh ${WSL_USER}@localhost"
+say "${BOLD}Now test it from Windows.${NC} Open a new Windows Terminal or PowerShell"
+say "window (not Ubuntu) and run:"
 say ""
-say "${BOLD}Why localhost works:${NC} WSL2 forwards localhost ports to the"
-say "Linux side automatically, so 'localhost' from Windows reaches this"
-say "distro. If you have set up Tailscale later (step 7), you will also"
-say "be able to reach this box from any other Tailscale device by its"
-say "tailnet hostname."
+say "  ssh -p 2222 ${WSL_USER}@localhost"
 say ""
-say "${BOLD}If the SSH connection is refused:${NC}"
-say "  - Confirm sshd is running:    sudo service ssh status"
-say "  - Default sshd port is 22.    sudo ss -ltnp | grep :22"
-say "  - On WSL with systemd, you may need: sudo systemctl restart ssh"
-say "  - You will need a password set for your Linux user; if you have"
-say "    only ever logged in via the WSL launcher, run 'passwd' here"
-say "    first."
+say "Say yes to the fingerprint question the first time. Then run ${BOLD}hostname${NC}:"
+say "it should print this machine's Ubuntu name, ${BOLD}$(hostname)${NC}."
 say ""
+say "${BOLD}If it is refused:${NC} sudo systemctl status ssh   and   ss -ltn | grep 2222"
+say ""
+if [[ "$EH_NKEYS" -gt 0 ]] && sudo grep -q '^PasswordAuthentication no' "$EH_SSH_CONF" 2>/dev/null; then
+  ok "Password login is already off; keys only."
+  press_enter "Press enter once 'ssh -p 2222 ${WSL_USER}@localhost' from Windows works, sir"
+elif [[ "$EH_NKEYS" -gt 0 ]]; then
+  if confirm "Did that log you in WITHOUT asking for a password, sir?"; then
+    printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee -a "$EH_SSH_CONF" >/dev/null
+    eh_sshd_restart && ok "Password login is off. Only the trusted keys can get in." \
+      || warn "Could not restart sshd; password login may still be on."
+    { mkdir -p "$HOME/.claude"; echo "ssh-keys-only yes $(date +%Y-%m-%d)" >> "$HOME/.claude/install-choices"; } 2>/dev/null || true
+  else
+    warn "Leaving password login on for now, so nobody gets locked out."
+    warn "Claude Doctor can switch to keys only once a key works."
+    { mkdir -p "$HOME/.claude"; echo "ssh-keys-only no $(date +%Y-%m-%d)" >> "$HOME/.claude/install-choices"; } 2>/dev/null || true
+  fi
+else
+  warn "No keys are trusted yet, so password login stays on. Log in with your"
+  warn "Ubuntu password (run 'passwd' here first if you never set one)."
+  press_enter "Press enter once 'ssh -p 2222 ${WSL_USER}@localhost' from Windows works, sir"
+fi
 section_done "03-ssh"
-press_enter "Press enter once you have confirmed 'ssh ${WSL_USER}@localhost' from Windows works, sir"
 fi
 
 # An older install may already have ~/claudeProjects. Point ~/agentProjects at
@@ -1682,7 +1739,7 @@ hd "Step 11: Headless SSH test"
 if section_gate "11-ssh-test"; then
 say ""
 say "${BOLD}One last thing, sir.${NC} Earlier in step 3 you confirmed you"
-say "could SSH from Windows into this WSL distro at localhost. Now I'd"
+say "could SSH from Windows into this WSL distro at localhost, port 2222. Now I'd"
 say "like you to confirm the same thing again, in a clean new terminal,"
 say "so you have it in muscle memory. There is no monitor or keyboard"
 say "to unplug here, but the principle is the same as on a Mac mini:"
@@ -1696,13 +1753,13 @@ say "     test; we specifically want to confirm SSH works from outside."
 say ""
 say "  2. In that Windows terminal, run:"
 say ""
-say "       ssh ${WSL_USER}@localhost"
+say "       ssh -p 2222 ${WSL_USER}@localhost"
 say ""
 say "     (If you have set up Tailscale, you may also try the tailnet"
 say "      hostname or IP of this box from any other tailnet device.)"
 say ""
-say "  3. Enter your Linux user password when prompted. You should land"
-say "     in a shell inside this same WSL distro."
+say "  3. You should land in a shell inside this same WSL distro (if"
+say "     password login is still on, it asks for your Ubuntu password)."
 say ""
 say "  4. Once you are in over SSH, run ${BOLD}hostname${NC} to confirm you"
 say "     are talking to the right box."
@@ -1714,7 +1771,7 @@ say "${BOLD}If something does not work,${NC} type 1 at any question to tell"
 say "the team, or see https://install.10ofyou.ai"
 say ""
 
-press_enter "Press enter once 'ssh ${WSL_USER}@localhost' from Windows lands you in a shell, sir"
+press_enter "Press enter once 'ssh -p 2222 ${WSL_USER}@localhost' from Windows lands you in a shell, sir"
 
 ok "Headless SSH test confirmed."
 say ""
