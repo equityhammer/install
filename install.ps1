@@ -483,13 +483,52 @@ function Invoke-Main {
     Write-EH "Handing off to the Jarvis setup inside WSL now..."
     Write-EH ""
 
+    # Ubuntu needs working internet (name lookups included) before anything else.
+    # WSL sometimes comes up without it, most often after a Windows restart or
+    # update, or when a VPN is connected; restarting WSL is the usual cure.
+    function Test-WslNetwork {
+        & wsl.exe -e bash -c "getent hosts install.10ofyou.ai >/dev/null 2>&1 || getent hosts raw.githubusercontent.com >/dev/null 2>&1" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    }
+    $Script:Step = "check Ubuntu's internet"
+    if (-not (Test-WslNetwork)) {
+        Write-Warn "Ubuntu cannot reach the internet right now (it cannot look up website names)."
+        Write-EH "This is a known WSL hiccup. Restarting WSL usually fixes it. That closes any"
+        Write-EH "open Ubuntu windows, and Docker Desktop if it is running, for a few seconds."
+        if (Confirm-Step "Restart WSL now?") {
+            & wsl.exe --shutdown
+            Start-Sleep -Seconds 8
+            for ($i = 0; $i -lt 6 -and -not (Test-WslNetwork); $i++) { Start-Sleep -Seconds 5 }
+        }
+        if (-not (Test-WslNetwork)) {
+            $detail = (& wsl.exe -e bash -c "echo resolv.conf:; cat /etc/resolv.conf 2>&1; echo; echo wsl.conf:; cat /etc/wsl.conf 2>&1; echo; echo route:; ip route 2>&1 | head -3" 2>&1 | Out-String)
+            Report-Error "Ubuntu has no working internet, so the setup inside it cannot start" $detail
+            Write-EH "Things to try, in order:"
+            Write-EH "  1. If a VPN is connected on this PC, disconnect it and paste the line again."
+            Write-EH "  2. Restart the PC, then paste the line again."
+            Write-EH "  3. On a company PC, ask IT whether the firewall or DNS filtering blocks WSL."
+            Write-EH "Nothing was changed inside Ubuntu. The Windows steps above are done and are skipped next time."
+            return
+        }
+        Write-Ok "Ubuntu is back online."
+    }
+    $Script:Step = "hand off to WSL"
+
     # Run install.sh in an interactive login shell so its prompts (which read from
-    # /dev/tty) work. install.sh detects Linux and runs the WSL bootstrap.
-    & wsl.exe -e bash -lic "(curl -fsSL '$EntryUrl' || curl -fsSL '$EntryAlt') | bash"
+    # /dev/tty) work. install.sh detects Linux and runs the WSL bootstrap. The
+    # download goes to a file first: piping straight into bash reports success
+    # even when the download failed.
+    # No double quotes inside: Windows PowerShell 5.1 strips them when calling wsl.exe.
+    $handoff = 'f=$(mktemp); curl -fsSL $0 -o $f || curl -fsSL $1 -o $f || { echo Could not download the installer.; rm -f $f; exit 97; }; bash $f; rc=$?; rm -f $f; exit $rc'
+    & wsl.exe -e bash -lic $handoff $EntryUrl $EntryAlt
 
     $code = $LASTEXITCODE
     if ($code -ne 0) {
-        Report-Error "the setup inside WSL exited with code $code" "See ~/.10ofyou/install.log inside Ubuntu for details."
+        if ($code -eq 97) {
+            Report-Error "the installer could not be downloaded inside Ubuntu" "curl failed for both $EntryUrl and $EntryAlt"
+        } else {
+            Report-Error "the setup inside WSL exited with code $code" "See ~/.10ofyou/install.log inside Ubuntu for details."
+        }
         Write-EH "You can retry by pasting the same line again; it skips what is already done."
     } else {
         Write-Ok "WSL setup finished. Open your Ubuntu terminal to start working."
