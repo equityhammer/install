@@ -490,27 +490,50 @@ function Invoke-Main {
         & wsl.exe -e bash -c "getent hosts install.10ofyou.ai >/dev/null 2>&1 || getent hosts raw.githubusercontent.com >/dev/null 2>&1" 2>$null | Out-Null
         return ($LASTEXITCODE -eq 0)
     }
-    $Script:Step = "check Ubuntu's internet"
+    $Script:Step = "check Ubuntu's name lookups"
     if (-not (Test-WslNetwork)) {
-        Write-Warn "Ubuntu cannot reach the internet right now (it cannot look up website names)."
-        Write-EH "This is a known WSL hiccup. Restarting WSL usually fixes it. That closes any"
-        Write-EH "open Ubuntu windows, and Docker Desktop if it is running, for a few seconds."
-        if (Confirm-Step "Restart WSL now?") {
-            & wsl.exe --shutdown
-            Start-Sleep -Seconds 8
-            for ($i = 0; $i -lt 6 -and -not (Test-WslNetwork); $i++) { Start-Sleep -Seconds 5 }
+        # The PC itself is online (this script was just downloaded), so this is
+        # Ubuntu's own name lookup (DNS). Work out which kind and repair it.
+        & wsl.exe -e bash -c "curl -s -m 8 -o /dev/null https://1.1.1.1 || curl -s -m 8 -o /dev/null https://8.8.8.8" 2>$null | Out-Null
+        $byAddress = ($LASTEXITCODE -eq 0)
+        $resolv = (& wsl.exe -e bash -c "cat /etc/resolv.conf 2>&1" 2>&1 | Out-String)
+        Write-Log "WSL DNS failing. reach-by-address=$byAddress resolv.conf: $resolv"
+        Write-Warn "This PC is online, but Ubuntu cannot look up website names (its DNS is not answering)."
+
+        # 1. Tailscale inside Ubuntu took over name lookups and is not running.
+        if ($resolv -match '100\.100\.100\.100') {
+            Write-EH "Ubuntu's lookups go through Tailscale, which is not answering. Starting it..."
+            & wsl.exe -u root -e bash -c "systemctl start tailscaled 2>/dev/null || service tailscaled start 2>/dev/null; sleep 4" 2>$null | Out-Null
+        }
+        # 2. Restart WSL, which rebuilds its network and its DNS settings.
+        if (-not (Test-WslNetwork)) {
+            Write-EH "Restarting WSL usually fixes this. It closes any open Ubuntu windows, and"
+            Write-EH "Docker Desktop if it is running, for a few seconds."
+            if (Confirm-Step "Restart WSL now?") {
+                & wsl.exe --shutdown
+                Start-Sleep -Seconds 8
+                for ($i = 0; $i -lt 6 -and -not (Test-WslNetwork); $i++) { Start-Sleep -Seconds 5 }
+            }
+        }
+        # 3. Still no lookups: give Ubuntu public DNS servers for now.
+        if (-not (Test-WslNetwork)) {
+            Write-EH "Still no name lookups. I can point Ubuntu at public DNS servers (1.1.1.1 and"
+            Write-EH "8.8.8.8). The current file is kept as /etc/resolv.conf.10ofyou-backup."
+            if (Confirm-Step "Use public DNS servers in Ubuntu?") {
+                & wsl.exe -u root -e bash -c "cp -L /etc/resolv.conf /etc/resolv.conf.10ofyou-backup 2>/dev/null; rm -f /etc/resolv.conf; printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf" 2>$null | Out-Null
+            }
         }
         if (-not (Test-WslNetwork)) {
-            $detail = (& wsl.exe -e bash -c "echo resolv.conf:; cat /etc/resolv.conf 2>&1; echo; echo wsl.conf:; cat /etc/wsl.conf 2>&1; echo; echo route:; ip route 2>&1 | head -3" 2>&1 | Out-String)
-            Report-Error "Ubuntu has no working internet, so the setup inside it cannot start" $detail
+            $detail = (& wsl.exe -e bash -c "echo by-address: $byAddress; echo resolv.conf:; cat /etc/resolv.conf 2>&1; echo; echo wsl.conf:; cat /etc/wsl.conf 2>&1; echo; echo route:; ip route 2>&1 | head -3; echo; tailscale status 2>&1 | head -3" 2>&1 | Out-String)
+            Report-Error "Ubuntu cannot look up website names, so the setup inside it cannot start" $detail
             Write-EH "Things to try, in order:"
             Write-EH "  1. If a VPN is connected on this PC, disconnect it and paste the line again."
             Write-EH "  2. Restart the PC, then paste the line again."
-            Write-EH "  3. On a company PC, ask IT whether the firewall or DNS filtering blocks WSL."
-            Write-EH "Nothing was changed inside Ubuntu. The Windows steps above are done and are skipped next time."
+            Write-EH "  3. On a company PC, ask IT whether DNS filtering or the firewall blocks WSL."
+            Write-EH "Nothing was installed inside Ubuntu. The Windows steps above are done and are skipped next time."
             return
         }
-        Write-Ok "Ubuntu is back online."
+        Write-Ok "Ubuntu can look up website names again."
     }
     $Script:Step = "hand off to WSL"
 
