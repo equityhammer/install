@@ -166,15 +166,17 @@ function Invoke-WslInstall {
     $ans = Read-Answer "$Prompt (Y/n)"
     if ($ans -eq '' -or $ans -match '^[Yy]') {
         Write-EH "Launching 'wsl --install' in an elevated window..."
-        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList '-NoExit','-Command','wsl --install'
+        # Only the WSL platform here. Ubuntu is installed afterwards in the user's own
+        # window, so it is set up for this user and not for the admin account that
+        # approved the prompt (that mismatch is what causes ERROR_ALREADY_EXISTS).
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList '-NoExit','-Command','wsl --install --no-distribution; if ($LASTEXITCODE -ne 0) { wsl --install }'
         Write-EH ""
         Write-EH "Next steps, in order:"
         Write-EH "  1. Approve the User Account Control (UAC) prompt."
         Write-EH "  2. Let the install finish, then REBOOT when it asks."
-        Write-EH "  3. After reboot, Ubuntu opens and asks you to pick a"
-        Write-EH "     username and password. Complete that."
-        Write-EH "  4. Open PowerShell again and paste the SAME line you just"
-        Write-EH "     ran. This time it launches the setup inside WSL."
+        Write-EH "  3. After the reboot, sign in as yourself (not the admin account),"
+        Write-EH "     open PowerShell and paste the SAME line again. It installs"
+        Write-EH "     Ubuntu for you and asks you to pick a username and password."
         Write-EH ""
         Write-EH "If that new window shows an error instead (for example 'already exists'),"
         Write-EH "type 1 here to send it to the 10ofYou team, then close this window."
@@ -399,7 +401,9 @@ function Invoke-Main {
         $raw = & wsl.exe -l -q 2>$null
         Remove-Item Env:WSL_UTF8 -ErrorAction SilentlyContinue
         if (-not $raw) { return @() }
-        return @($raw | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ -ne '' })
+        # Distro names have no spaces; anything with spaces is wsl.exe talking
+        # ("...has no installed distributions..."), not a distro.
+        return @($raw | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ -ne '' -and $_ -notmatch '\s' })
     }
 
     $hasDistro = Test-DefaultDistro
@@ -407,9 +411,32 @@ function Invoke-Main {
     if (-not $hasDistro) {
         $distros = Get-WslDistros
         if ($distros.Count -eq 0) {
-            Write-Warn "WSL is present but no Linux distro is installed."
-            Invoke-WslInstall "Install the default Ubuntu distro now? Requires a reboot."
-            return
+            Write-Warn "WSL is present but Ubuntu is not installed for this Windows user yet."
+            if (-not (Confirm-Step "Install Ubuntu now? It downloads about 1 GB")) {
+                Write-EH "No problem. Paste the same line again when you are ready."
+                return
+            }
+            $Script:Step = "install Ubuntu"
+            Write-EH "Installing Ubuntu (this window, no admin needed)..."
+            $env:WSL_UTF8 = '1'
+            $out = (& wsl.exe --install -d Ubuntu --no-launch 2>&1 | Out-String) -replace "`0", ''
+            $code = $LASTEXITCODE
+            Remove-Item Env:WSL_UTF8 -ErrorAction SilentlyContinue
+            Write-Log "wsl --install -d Ubuntu --no-launch: exit $code :: $out"
+            if ($out -match 'ALREADY_EXISTS|already exists') {
+                Write-Ok "Ubuntu is already on this PC; finishing its setup instead."
+            } elseif ($code -ne 0) {
+                Write-Host $out
+                if ($out -match '(?i)reboot|restart') {
+                    Write-Warn "Windows needs a restart first. Restart, then paste the same line again."
+                } else {
+                    Report-Error "Ubuntu did not install (exit $code)" $out
+                }
+                return
+            } else {
+                Write-Ok "Ubuntu downloaded."
+            }
+            $distros = @('Ubuntu')
         }
 
         # A distro exists, so 'wsl --install' would fail with ERROR_ALREADY_EXISTS.
@@ -423,12 +450,11 @@ function Invoke-Main {
 
         if (-not $hasDistro) {
             Write-EH ""
-            Write-EH "$target is installed but not set up yet. Usually its first-time"
-            Write-EH "username and password were never chosen, or a reboot is pending."
+            Write-EH "$target needs its first-time setup: a Linux username and password."
             Write-EH ""
-            Write-EH "Opening $target now. If it asks for a username and password, pick"
-            Write-EH "them, then type 'exit'. If it shows an error instead, reboot and try"
-            Write-EH "again, or send that error to Jarvis."
+            Write-EH "Opening $target now. Pick a username (lowercase, no spaces) and a"
+            Write-EH "password, then type 'exit' to come back here. If it shows an error"
+            Write-EH "instead, type 1 at the next question to send it to us."
             Write-EH ""
             & wsl.exe -d $target
             $hasDistro = Test-DefaultDistro
