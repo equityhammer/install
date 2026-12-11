@@ -242,6 +242,23 @@ function Confirm-Step {
 # --- Windows-side preparation, run once WSL works and before the hand-off ---
 # Each step explains itself and asks first; a failure is reported, never fatal.
 
+# Add "key=value" under [wsl2] in %USERPROFILE%\.wslconfig unless the key is
+# already set (someone's own choice is left alone). Returns $true if it wrote.
+function Add-WslConfigValue {
+    param($Key, $Value)
+    $cfg = Join-Path $env:USERPROFILE '.wslconfig'
+    $text = if (Test-Path $cfg) { Get-Content $cfg -Raw } else { '' }
+    if ($null -eq $text) { $text = '' }
+    if ($text -match "(?im)^\s*$Key\s*=") { return $false }
+    if ($text -match '(?im)^\s*\[wsl2\]\s*$') {
+        $text = [regex]::Replace($text, '(?im)^(\s*\[wsl2\]\s*)$', "`$1`r`n$Key=$Value", 1)
+    } else {
+        $text = $text.TrimEnd() + "`r`n`r`n[wsl2]`r`n$Key=$Value`r`n"
+    }
+    Set-Content -Path $cfg -Value $text.TrimStart() -NoNewline
+    return $true
+}
+
 function Test-CompanyManaged {
     $s = (& dsregcmd.exe /status 2>$null) -join "`n"
     return ($s -match 'AzureAdJoined\s*:\s*YES' -or $s -match 'DomainJoined\s*:\s*YES')
@@ -505,22 +522,28 @@ function Invoke-Main {
             Write-EH "Ubuntu's lookups go through Tailscale, which is not answering. Starting it..."
             & wsl.exe -u root -e bash -c "systemctl start tailscaled 2>/dev/null || service tailscaled start 2>/dev/null; sleep 4" 2>$null | Out-Null
         }
-        # 2. Restart WSL, which rebuilds its network and its DNS settings.
+        # 2. Have Windows answer Ubuntu's lookups directly (DNS tunneling), then
+        #    restart WSL. This is the cure when WSL copied unusable name servers
+        #    from Windows (the fec0:0:0:ffff:: ones), which happens when a VPN or
+        #    Tailscale adapter on Windows is the one WSL reads them from.
         if (-not (Test-WslNetwork)) {
-            Write-EH "Restarting WSL usually fixes this. It closes any open Ubuntu windows, and"
-            Write-EH "Docker Desktop if it is running, for a few seconds."
-            if (Confirm-Step "Restart WSL now?") {
+            Write-EH "The usual cure: let Windows answer Ubuntu's lookups directly, then restart WSL."
+            Write-EH "Restarting closes any open Ubuntu windows, and Docker Desktop if it is running,"
+            Write-EH "for a few seconds."
+            if (Confirm-Step "Apply that and restart WSL now?") {
+                if (Add-WslConfigValue 'dnsTunneling' 'true') { Write-Log "set dnsTunneling=true in .wslconfig" }
                 & wsl.exe --shutdown
                 Start-Sleep -Seconds 8
                 for ($i = 0; $i -lt 6 -and -not (Test-WslNetwork); $i++) { Start-Sleep -Seconds 5 }
             }
         }
-        # 3. Still no lookups: give Ubuntu public DNS servers for now.
+        # 3. Still no lookups: fixed public DNS servers, and stop WSL overwriting them.
         if (-not (Test-WslNetwork)) {
             Write-EH "Still no name lookups. I can point Ubuntu at public DNS servers (1.1.1.1 and"
-            Write-EH "8.8.8.8). The current file is kept as /etc/resolv.conf.10ofyou-backup."
+            Write-EH "8.8.8.8) and stop WSL replacing them. The current file is kept as"
+            Write-EH "/etc/resolv.conf.10ofyou-backup."
             if (Confirm-Step "Use public DNS servers in Ubuntu?") {
-                & wsl.exe -u root -e bash -c "cp -L /etc/resolv.conf /etc/resolv.conf.10ofyou-backup 2>/dev/null; rm -f /etc/resolv.conf; printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf" 2>$null | Out-Null
+                & wsl.exe -u root -e bash -c "cp -L /etc/resolv.conf /etc/resolv.conf.10ofyou-backup 2>/dev/null; grep -qs '^generateResolvConf' /etc/wsl.conf || printf '\n[network]\ngenerateResolvConf = false\n' >> /etc/wsl.conf; rm -f /etc/resolv.conf; printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf" 2>$null | Out-Null
             }
         }
         if (-not (Test-WslNetwork)) {
